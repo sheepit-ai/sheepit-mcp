@@ -89,7 +89,7 @@ export function buildDiscoveryTools({ registry }: { registry: Tool[] }): Tool[] 
           content: [
             {
               type: "text",
-              text: `No tools matched "${query}". Try broader keywords (e.g. campaign, dashboard, release, destination, group).`,
+              text: `No tools matched "${query}". Try broader keywords (e.g. campaign, dashboard, release, group).`,
             },
           ],
           structuredContent: { matches: [] },

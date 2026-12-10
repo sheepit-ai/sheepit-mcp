@@ -10,12 +10,168 @@
 import type { ResolvedCredential } from "./credentials.js";
 import { VERSION } from "../generated/build-meta.js";
 
+/**
+ * Join a request path onto the configured API base URL, PRESERVING any base
+ * path the base carries.
+ *
+ * 🔴 Deliberately not `new URL(path, base)`. A root-relative path resolves
+ * against the ORIGIN and silently DISCARDS the base path:
+ *
+ *     new URL("/v1/flags", "https://h/api")  ->  "https://h/v1/flags"
+ *
+ * Hosted (`https://api.sheepit.ai`) has no base path, so that bug is invisible
+ * there — and 100% fatal on a self-hosted install, which is served at
+ * `<origin>/api` because Caddy routes `/api/*` to Fastify and strips the
+ * prefix. Every MCP tool call landed on the Next.js dashboard and came back an
+ * HTML 404, which reads as "bad key" or "API down", never as "wrong path".
+ *
+ * The CLI shipped and fixed the same defect; MCP reads the same
+ * `~/.sheepit/credentials.json`, so an operator whose `sheepit login --host`
+ * succeeded would still have had every MCP tool fail against that install.
+ *
+ * Exported ONLY so the test pins this implementation rather than a copy of it.
+ */
+export function joinApiUrl(base: string, path: string): string {
+  // 🔴 Reject a fully-qualified URL passed as `path`. The old `new URL(path,
+  // base)` silently accepted one and returned it with the base ignored;
+  // concatenation cannot — it would build `https://h/api/https:/evil/x`, a
+  // garbage path, with no error. No caller does this today, so this guards
+  // against reintroducing it rather than fixing a live bug.
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
+    throw new Error(
+      `API paths must be relative, got an absolute URL: ${path}. ` +
+        `Set SHEEPIT_API_URL (or the profile's apiUrl) instead of passing a full URL.`,
+    );
+  }
+  // Strip query / fragment / userinfo off the BASE before joining, matching
+  // `url()` in packages/cli/src/lib/api.ts. Both clients read the same
+  // `~/.sheepit/credentials.json`, so they must resolve a base identically or
+  // the CLI works against an install while every MCP tool mis-routes.
+  //
+  // The CLI normalises these away at WRITE time (`normalizeOrigin` in
+  // commands/auth.ts, which also warns the operator), but `SHEEPIT_API_URL`
+  // bypasses that path entirely (credentials.ts) — and naive concatenation
+  // does not ignore them the way `new URL(path, base)` did. A base of
+  // `https://h/api?x` would otherwise fold the whole path into the query
+  // string and every tool call would hit `/api` with a bogus query.
+  let parsed: URL;
+  try {
+    parsed = new URL(base);
+  } catch {
+    // `new URL` throws a bare "Invalid URL" that names nothing. The single most
+    // likely operator typo — `localhost:18080` — does NOT land here at all: it
+    // PARSES, reading `localhost:` as the scheme, and is caught by the protocol
+    // check below. Same trap the CLI documents at commands/auth.ts:50-57.
+    throw new Error(
+      `Invalid API base URL: ${redactUrl(base)}. Set SHEEPIT_API_URL to an absolute origin, ` +
+        `e.g. https://sheepit.acme.internal/api`,
+    );
+  }
+  // 🔴 Allowlist the scheme. `parsed.origin` is the literal string "null" for a
+  // non-special scheme, so `file:///tmp/x` composed to "null/tmp/x/v1/flags" and
+  // `blob:https://evil/x` composed to a string that PARSES, because blob's
+  // pathname carries its own scheme. Neither is exploitable, but both falsify
+  // "origin + pathname is always a safe recomposition". `ws://h/api` was worse:
+  // a perfectly valid URL that only failed later inside fetch as an opaque
+  // network error. The CLI rejects non-http(s) for the same reason.
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error(
+      `API base URL must be http:// or https://, got "${redactUrl(base)}". ` +
+        `A value like "localhost:18080" parses as the scheme "localhost:" — write ` +
+        `https://localhost:18080 instead.`,
+    );
+  }
+  const b = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
+  const rel = path.startsWith("/") ? path : `/${path}`;
+  // 🔴 Reject dot-segment traversal. The absolute-URL guard above rejects the
+  // LOUD way of leaving the base; this rejects the quiet one. Driven end-to-end
+  // against a real listener during review: with a base of `http://h/api`, a path
+  // of `/../v1/flags` reached `GET /v1/flags` and `/%2e%2e/dashboard` reached
+  // `GET /dashboard` — both still carrying `Authorization: Bearer lp_sec_…`.
+  //
+  // On a BYOC install that is exactly the defect this function exists to close,
+  // entered from the other side: Caddy routes `/api/*` to Fastify and everything
+  // else to the Next.js dashboard, so a traversing path hands the operator's
+  // secret key to the dashboard. Same origin, so not third-party disclosure —
+  // but the wrong service, silently. `%2e` is checked because `new URL()`
+  // normalises percent-encoded dot segments during resolution downstream.
+  // 🔴 Blacklisting `..` alone was FALSIFIED in adversarial review. A backslash
+  // slips straight past a `/`-split — `new URL()` converts `\` to `/` for
+  // special schemes and THEN collapses the dots, so the escape happens one frame
+  // later, downstream of the guard:
+  //
+  //     joinApiUrl("http://h/api", "/a/..\..\dashboard")
+  //       -> "http://h/api/a/..\..\dashboard"      (guard saw no ".." segment)
+  //     new URL(that).pathname  ->  "/dashboard"     (escaped, token attached)
+  //
+  // So reject the traversal PRIMITIVES, then assert the actual property rather
+  // than trusting the blacklist. Percent-encoded forms are rejected unencoded
+  // because a proxy may decode before routing: Caddy's `handle_path /api/*`
+  // decides the service, so `%2f` reaching it as `/` re-opens the same hole.
+  // No caller is affected — every interpolated path segment is a validated UUID
+  // (verified across flags/campaigns/dashboards/experiments/
+  // groups/releases), and query strings go through `searchParams`, never `path`.
+  if (rel.includes("\\") || /%2e/i.test(rel) || /%2f/i.test(rel) || /%5c/i.test(rel)) {
+    throw new Error(`API path must not contain encoded or escaped path separators, got: ${path}`);
+  }
+  const joined = `${b}${rel}`;
+  // Positive containment: whatever the blacklist missed, the resolved path must
+  // still live under the base path. This is the property; the checks above are
+  // defence in depth for the encoded forms `new URL` leaves literal.
+  const basePath = parsed.pathname.replace(/\/+$/, "");
+  const resolvedPath = new URL(joined).pathname;
+  if (
+    rel.split("/").includes("..") ||
+    (basePath !== "" && resolvedPath !== basePath && !resolvedPath.startsWith(`${basePath}/`))
+  ) {
+    throw new Error(`API path must not traverse outside the base path, got: ${path}`);
+  }
+  return joined;
+}
+
+/**
+ * `raw` with any userinfo removed, for an error message that reaches the model.
+ * Falls back to a scheme-only shape when `raw` will not parse — the malformed
+ * case still must not echo a password back to the caller.
+ */
+function redactUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    if (u.username || u.password) {
+      u.username = "";
+      u.password = "";
+      return `${u.toString()} (credentials redacted)`;
+    }
+    return raw;
+  } catch {
+    return raw.replace(/\/\/[^/@\s]*@/, "//<redacted>@");
+  }
+}
+
+/** The origin of `raw` for use in an error message, never its userinfo. */
+function safeOrigin(raw: string): string {
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return "the configured API URL";
+  }
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly extra: Record<string, unknown>;
-  constructor(status: number, code: string, message: string, extra: Record<string, unknown> = {}) {
+  /** True for a 400 VALIDATION_ERROR on a POST/PATCH under /v1/experiments whose body has a share_above metric. */
+  readonly shareAboveRejected: boolean;
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    extra: Record<string, unknown> = {},
+    shareAboveRejected = false,
+  ) {
     super(message);
+    this.shareAboveRejected = shareAboveRejected;
     this.name = "ApiError";
     this.status = status;
     this.code = code;
@@ -30,11 +186,27 @@ export class ApiError extends Error {
  * in that case.
  *
  * Hint hierarchy: status-code first (the easy 401/403/503/5xx cases),
- * then specific `code` enums (UNKNOWN_CONNECTOR points the LLM at
- * `destination_catalog`; VALIDATION_ERROR shouldn't surface here because
+ * then specific `code` enums (`feature_removed` tells an older client the
+ * tool is gone; VALIDATION_ERROR shouldn't surface here because
  * Zod runs first at the boundary, but defended).
  */
-export function recoveryHint(status: number, code: string): string {
+export function recoveryHint(
+  status: number,
+  code: string,
+  message = "",
+  shareAboveRejected = false,
+): string {
+  if (shareAboveRejected) {
+    return "Hint: This Sheepit API may not support metric_type share_above yet.";
+  }
+  // An environment id from another project. Insights answer it with a bare 403 FORBIDDEN, so
+  // the status-only hint below sent the reader after a bigger key instead of the right id (0.6-B).
+  if (
+    code === "INVALID_ENVIRONMENT" ||
+    (status === 403 && /does not belong to this project/i.test(message))
+  ) {
+    return "Hint: that environment is not in this API key's project. Call `environment_list` for the valid ones, then pass `environment` with a slug (e.g. `prd`) or one of their ids.";
+  }
   if (status === 401) {
     return "Hint: run `sheepit login` to re-authenticate, or set SHEEPIT_API_KEY.";
   }
@@ -42,26 +214,45 @@ export function recoveryHint(status: number, code: string): string {
     return "Hint: the current key lacks the role / scope this call needs — try a key with `admin` scope, or contact a project admin.";
   }
   if (status === 503) {
-    return "Hint: the platform is degraded — retry shortly. If this persists, call `feedback_submit` to flag the outage.";
+    return "Hint: the platform is degraded — retry shortly. If this persists, check `/health` on the API this server points at (SHEEPIT_API_URL); on a self-hosted install, tell its operator.";
   }
-  if (status === 400 && code === "UNKNOWN_CONNECTOR") {
-    return "Hint: call `destination_catalog` to see the list of supported connector_ids.";
+  if (status === 410 && code === "feature_removed") {
+    return "Hint: Sheepit no longer sends (email / push / SMS / webhooks / ads). Send from your own tool tagged with utm_campaign=<campaign key>, then measure with `insights_query`. Update @sheepit-ai/mcp to drop the removed tools.";
+  }
+  if (status === 404 && code === "UNKNOWN") {
+    // Fastify's unmatched-route 404 carries no `{ error: { code } }`: the route itself is
+    // missing, not the row. Typical: a newer MCP against an older self-hosted install.
+    return "Hint: the API has no such route — it may predate this tool. Check the version of the install SHEEPIT_API_URL points at.";
   }
   if (status === 429) {
     return "Hint: rate limit hit — back off and retry; respect `Retry-After` if present.";
   }
   if (status >= 500) {
-    return "Hint: server-side failure — safe to retry once. If it persists, call `feedback_submit` to capture the failure.";
+    return "Hint: server-side failure — safe to retry once. If it persists, check `/health` on the API this server points at (SHEEPIT_API_URL); on a self-hosted install, tell its operator.";
   }
   return "";
 }
 
 export interface ApiClient {
   get<T>(path: string, query?: Record<string, string | number | boolean | undefined>): Promise<T>;
-  post<T>(path: string, body?: unknown): Promise<T>;
+  /** `opts.headers` adds request headers (e.g. `idempotency-key`); it cannot replace auth. */
+  post<T>(path: string, body?: unknown, opts?: { headers?: Record<string, string> }): Promise<T>;
   patch<T>(path: string, body?: unknown): Promise<T>;
   delete(path: string): Promise<void>;
 }
+
+/** True for a POST/PATCH under /v1/experiments whose body carries a metric with metric_type share_above. */
+function sendsShareAbove(method: string, path: string, body: unknown): boolean {
+  if ((method !== "POST" && method !== "PATCH") || !path.startsWith("/v1/experiments"))
+    return false;
+  const metrics = (body as { metrics?: unknown } | null | undefined)?.metrics;
+  return (
+    Array.isArray(metrics) &&
+    metrics.some((m) => (m as { metric_type?: unknown } | null)?.metric_type === "share_above")
+  );
+}
+
+const UNSAFE_KEYS: readonly string[] = ["__proto__", "constructor", "prototype"];
 
 export function createApiClient(creds: ResolvedCredential): ApiClient {
   // VERSION comes from `src/generated/build-meta.ts` (written by the
@@ -76,7 +267,7 @@ export function createApiClient(creds: ResolvedCredential): ApiClient {
   };
 
   function buildUrl(path: string, query?: Record<string, string | number | boolean | undefined>) {
-    const u = new URL(path, creds.apiUrl);
+    const u = new URL(joinApiUrl(creds.apiUrl, path));
     if (query) {
       for (const [k, v] of Object.entries(query)) {
         if (v === undefined) continue;
@@ -91,15 +282,20 @@ export function createApiClient(creds: ResolvedCredential): ApiClient {
     path: string,
     body?: unknown,
     query?: Record<string, string | number | boolean | undefined>,
+    extraHeaders?: Record<string, string>,
   ): Promise<T> {
     const url = buildUrl(path, query);
     // Only send content-type when there's a body — Fastify rejects
     // empty-body requests with `content-type: application/json` set
     // (FST_ERR_CTP_EMPTY_JSON_BODY → 400). Bit us on dashboard_delete /
-    // destination_delete / campaign_archive in prod even though every
+    // campaign_archive in prod even though every
     // unit test passed against a mocked api-client.
-    const headers =
-      body !== undefined ? { ...baseHeaders, "content-type": "application/json" } : baseHeaders;
+    const headers = {
+      // Extra headers first: the credential and client identity below always win.
+      ...extraHeaders,
+      ...baseHeaders,
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+    };
     let resp: Response;
     try {
       resp = await fetch(url, {
@@ -111,7 +307,10 @@ export function createApiClient(creds: ResolvedCredential): ApiClient {
       throw new ApiError(
         0,
         "NETWORK_ERROR",
-        `Network error reaching ${creds.apiUrl}: ${(err as Error).message}`,
+        // 🔴 `creds.apiUrl`, not sanitised, put a proxy password into this string —
+        // and index.ts surfaces `err.message` verbatim to the model as tool
+        // output, so on a hosted model it leaves the machine. Log the origin.
+        `Network error reaching ${safeOrigin(creds.apiUrl)}: ${(err as Error).message}`,
       );
     }
 
@@ -119,8 +318,21 @@ export function createApiClient(creds: ResolvedCredential): ApiClient {
       return undefined as T;
     }
 
+    // A body cut off mid-read (connection reset after the status line) makes `text()` reject with
+    // undici's bare `TypeError: terminated`. Report it as status 0, like NETWORK_ERROR: the reply
+    // never arrived whole, so a write may have committed (every tool's "outcome unknown" path keys
+    // on status 0), and a cut-off 401/403 must not earn a login or role hint it cannot back.
+    let text: string;
+    try {
+      text = await resp.text();
+    } catch {
+      throw new ApiError(
+        0,
+        "RESPONSE_INCOMPLETE",
+        `The API's reply (HTTP ${resp.status}) was cut off before it was fully read.`,
+      );
+    }
     let parsed: unknown;
-    const text = await resp.text();
     try {
       parsed = text.length > 0 ? JSON.parse(text) : {};
     } catch {
@@ -137,10 +349,29 @@ export function createApiClient(creds: ResolvedCredential): ApiClient {
         unknown
       >;
       const code = errBody.error?.code ?? "UNKNOWN";
-      const msg = errBody.error?.message ?? `HTTP ${resp.status}`;
-      const extra = { ...errBody };
-      delete (extra as { error?: unknown }).error;
-      throw new ApiError(resp.status, code, msg, extra as Record<string, unknown>);
+      const baseMsg = errBody.error?.message ?? `HTTP ${resp.status}`;
+      const msg = baseMsg;
+      const shareAboveRejected =
+        sendsShareAbove(method, path, body) && resp.status === 400 && code === "VALIDATION_ERROR";
+      // Null prototype + own keys only: a `__proto__` / `constructor` key in a hostile body must not reach the
+      // prototype chain. Domain errors keep their detail INSIDE `error` (`error.existing`, `error.flag_key`).
+      const extra: Record<string, unknown> = Object.create(null);
+      const copy = (from: object, skip: readonly string[]): void => {
+        for (const [k, v] of Object.entries(from)) {
+          if (!skip.includes(k) && !UNSAFE_KEYS.includes(k)) extra[k] = v;
+        }
+      };
+      copy(errBody, ["error"]);
+      if (errBody.error !== null && typeof errBody.error === "object") {
+        copy(errBody.error, ["code", "message"]);
+      }
+      throw new ApiError(
+        resp.status,
+        code,
+        msg,
+        extra as Record<string, unknown>,
+        shareAboveRejected,
+      );
     }
 
     return parsed as T;
@@ -148,7 +379,7 @@ export function createApiClient(creds: ResolvedCredential): ApiClient {
 
   return {
     get: (path, query) => request("GET", path, undefined, query),
-    post: (path, body) => request("POST", path, body),
+    post: (path, body, opts) => request("POST", path, body, undefined, opts?.headers),
     patch: (path, body) => request("PATCH", path, body),
     delete: (path) => request("DELETE", path).then(() => undefined),
   };

@@ -30,8 +30,10 @@ describe("SERVER_INSTRUCTIONS", () => {
     expect(SERVER_INSTRUCTIONS.toLowerCase()).toMatch(/qué es sheepit|qué puedo hacer/);
   });
 
-  it("anchors anti-hallucination with the connector_id rule", () => {
-    expect(SERVER_INSTRUCTIONS).toMatch(/connector ids|connector_id/i);
+  it("states Sheepit never sends and names the observational-not-lift rule", () => {
+    expect(SERVER_INSTRUCTIONS).toMatch(/never sends/i);
+    expect(SERVER_INSTRUCTIONS).toMatch(/observational/i);
+    expect(SERVER_INSTRUCTIONS).not.toMatch(/destination|preview_token|campaign_launch|Meta|CAPI/);
   });
 
   it("mentions feedback_submit for in-conversation pain capture", () => {

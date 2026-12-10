@@ -10,6 +10,9 @@
 import { z } from "zod";
 import {
   insightsQuerySchema,
+  timeseriesQuerySchema,
+  funnelInsightsQuerySchema,
+  retentionInsightsQuerySchema,
   widgetTypeSchema,
   widgetVizSchema,
   widgetPositionSchema,
@@ -39,12 +42,23 @@ export type DashboardListQuery = z.infer<typeof dashboardListQuerySchema>;
 
 // ── Widget CRUD ─────────────────────────────────────────────────────────
 
+/**
+ * The query kinds a widget can carry through this MCP. `numeric_property`, `ratio` and `compare` are omitted: this MCP does not offer them as widget kinds
+ * (available through `insights_query` only), so the published JSON Schema of widget_create,
+ * widget_update and dashboard_materialize does not advertise them and such a query fails to parse.
+ */
+const widgetQuerySchema = z.discriminatedUnion("kind", [
+  timeseriesQuerySchema,
+  funnelInsightsQuerySchema,
+  retentionInsightsQuerySchema,
+]);
+
 export const createWidgetSchema = z.object({
   type: widgetTypeSchema,
   name: z.string().min(1).max(120),
   description: z.string().max(500).optional(),
   position: widgetPositionSchema.optional(),
-  query: insightsQuerySchema,
+  query: widgetQuerySchema,
   viz: widgetVizSchema.optional(),
 });
 export type CreateWidgetInput = z.infer<typeof createWidgetSchema>;
@@ -54,7 +68,7 @@ export const updateWidgetSchema = z
     name: z.string().min(1).max(120).optional(),
     description: z.string().max(500).nullable().optional(),
     position: widgetPositionSchema.optional(),
-    query: insightsQuerySchema.optional(),
+    query: widgetQuerySchema.optional(),
     viz: widgetVizSchema.optional(),
   })
   .strict();
@@ -79,11 +93,23 @@ export type InsightsQueryRequest = z.infer<typeof insightsQueryRequestSchema>;
  */
 export const materializeWidgetSchema = z.object({
   type: widgetTypeSchema,
+  // Deliberately NO .min(1): template widgets ship empty names and the renderer derives a
+  // title from the query (see apps/api/src/routes/v1/dashboards.ts, createWidgetSchema note).
   name: z.string().max(120),
   description: z.string().max(500).optional(),
-  query: insightsQuerySchema,
+  query: widgetQuerySchema,
   viz: widgetVizSchema.optional(),
   position: widgetPositionSchema.optional(),
+  /** Lineage: the slot this widget realises (`<templateId>/<slot>`), as returned by
+   *  `dashboard_template_get`. Requires `source_template_id`; the API will validate it when lineage is persisted (PR6a). */
+  template_slot_id: z
+    .string()
+    .min(1)
+    .max(120)
+    .describe(
+      "Optional template lineage: a widget's slotId from dashboard_template_get. Must be a slotId returned by dashboard_template_get for the same source_template_id; never invent one.",
+    )
+    .optional(),
 });
 export type MaterializeWidgetInput = z.infer<typeof materializeWidgetSchema>;
 
@@ -91,6 +117,20 @@ export const dashboardMaterializeSchema = z.object({
   name: z.string().min(1).max(120).describe("Human-readable name for the new dashboard."),
   description: z.string().max(500).optional(),
   layout: z.record(z.string(), z.unknown()).optional(),
+  /** Lineage: the template id (from `dashboard_template_get`) this dashboard was built from. */
+  source_template_id: z
+    .string()
+    .min(1)
+    .max(80)
+    .describe("Optional template lineage: the template id from dashboard_template_get.")
+    .optional(),
+  /** The template `version` returned by `dashboard_template_get` when it was built. */
+  source_template_version: z
+    .number()
+    .int()
+    .min(1)
+    .describe("Optional template lineage: the template version from dashboard_template_get.")
+    .optional(),
   widgets: z.array(materializeWidgetSchema).min(1).max(24),
 });
 export type DashboardMaterializeInput = z.infer<typeof dashboardMaterializeSchema>;

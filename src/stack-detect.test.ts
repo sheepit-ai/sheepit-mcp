@@ -103,8 +103,7 @@ describe("snippetFor + renderStackBlock", () => {
     });
     expect(out).toContain("@sheepit-ai/react");
     expect(out).toContain("NEXT_PUBLIC_SHEEPIT_KEY");
-    // Class identifier intentionally unchanged in this wave — SDK
-    // class rename is tracked separately.
-    expect(out).toContain("GoaTechProvider");
+    expect(out).toContain("SheepitProvider");
+    expect(out).not.toContain("GoaTechProvider");
   });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { classifyError, trackTelemetry, telemetryDisabled } from "./track.js";
+import { classifyError, toolResultErrorCode, trackTelemetry, telemetryDisabled } from "./track.js";
 import type { ApiClient } from "./api-client.js";
 
 function makeApi(post: (path: string, body: unknown) => Promise<unknown>): ApiClient {
@@ -166,5 +166,25 @@ describe("telemetry opt-out", () => {
       version: "0.2.0",
     });
     expect(post).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("toolResultErrorCode (MCPF: count 'may exist' results apart)", () => {
+  it("success → no error code", () => {
+    expect(toolResultErrorCode({ content: [] })).toBeUndefined();
+  });
+  it("🔴 an outcome-unknown result → tool_outcome_unknown", () => {
+    expect(
+      toolResultErrorCode({
+        isError: true,
+        structuredContent: { error: { status: 409, code: "X", outcome: "unknown" } },
+      }),
+    ).toBe("tool_outcome_unknown");
+  });
+  it("any other error result → tool_returned_error", () => {
+    expect(
+      toolResultErrorCode({ isError: true, structuredContent: { error: { status: 402 } } }),
+    ).toBe("tool_returned_error");
+    expect(toolResultErrorCode({ isError: true })).toBe("tool_returned_error");
   });
 });

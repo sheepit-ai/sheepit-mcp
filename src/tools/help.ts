@@ -7,7 +7,7 @@
  *   - `sheepit_help`           — top-level "what is this?" / "where do I
  *                                start?". Returns one of N curated topics.
  *   - `sheepit_quickstart`     — concrete N-step recipe for a specific
- *                                workflow (send_email_campaign,
+ *                                workflow (measure_a_campaign,
  *                                analyze_signups, etc.). Each recipe
  *                                names the exact tool calls to chain.
  *
@@ -31,6 +31,7 @@ import {
   QUICKSTART_BODY_EN,
 } from "./help-content-en.js";
 import { HELP_BODY_ES, QUICKSTART_BODY_ES } from "./help-content-es.js";
+import { withSelfHostTelemetry } from "./help-self-host-telemetry.js";
 
 export const HELP_LANGUAGES = ["en", "es"] as const;
 type HelpLanguage = (typeof HELP_LANGUAGES)[number];
@@ -56,7 +57,7 @@ export function buildHelpTools(): Tool[] {
         "can I do?' / 'how do I get started?' / 'what is Sheepit?' (or the Spanish",
         "equivalents — '¿qué es sheepit?' / '¿qué puedo hacer?' / '¿qué",
         "herramientas tiene sheepit?'). Call WITH a topic when the user asks about",
-        "a specific area (campaigns, destinations, dashboards, insights, feedback,",
+        "a specific area (campaigns, dashboards, insights, feedback,",
         "credentials). Pass `language: 'es'` when the user is writing in Spanish",
         "so the returned content matches their language.",
       ].join(" "),
@@ -77,12 +78,13 @@ export function buildHelpTools(): Tool[] {
       async handler(input) {
         const topic = input.topic ?? "overview";
         const language: HelpLanguage = input.language ?? "en";
-        const body = HELP_BODY_BY_LANGUAGE[language][topic];
+        const body = withSelfHostTelemetry(topic, language, HELP_BODY_BY_LANGUAGE[language][topic]);
         return {
           content: [{ type: "text", text: body }],
           structuredContent: {
             topic,
             language,
+            body,
             available_topics: HELP_TOPICS,
             available_languages: HELP_LANGUAGES,
           },
@@ -94,16 +96,16 @@ export function buildHelpTools(): Tool[] {
       title: "Sheepit quickstart — concrete recipe for a goal",
       description: [
         "Returns a step-by-step recipe naming the exact tool calls to chain for",
-        "a specific goal. Use when the user has a clear intent ('send a marketing",
-        "email', 'analyze the signup funnel', 'wire a webhook' — or in Spanish",
-        "'enviar un email de marketing', 'analizar el funnel de signups', etc.).",
+        "a specific goal. Use when the user has a clear intent ('measure a",
+        "campaign', 'analyze the signup funnel', 'build a dashboard' — or in Spanish",
+        "'medir una campaña', 'analizar el funnel de signups', etc.).",
         "Pass `language: 'es'` when the user is writing in Spanish.",
       ].join(" "),
       inputSchema: z.object({
         recipe: z
           .enum(QUICKSTART_RECIPES)
           .describe(
-            "Which recipe to return. send_email_campaign | create_dashboard | analyze_signups | ship_feedback | wire_webhook_destination.",
+            "Which recipe to return. measure_a_campaign | create_dashboard | analyze_signups | ship_feedback | instrument_signup_funnel | add_first_flag | wire_release_health | diagnose_a_regression.",
           ),
         language: z
           .enum(HELP_LANGUAGES)
@@ -114,11 +116,13 @@ export function buildHelpTools(): Tool[] {
       }),
       async handler(input) {
         const language: HelpLanguage = input.language ?? "en";
+        const body = QUICKSTART_BODY_BY_LANGUAGE[language][input.recipe];
         return {
-          content: [{ type: "text", text: QUICKSTART_BODY_BY_LANGUAGE[language][input.recipe] }],
+          content: [{ type: "text", text: body }],
           structuredContent: {
             recipe: input.recipe,
             language,
+            body,
             available_recipes: QUICKSTART_RECIPES,
             available_languages: HELP_LANGUAGES,
           },

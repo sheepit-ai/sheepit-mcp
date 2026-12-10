@@ -11,6 +11,8 @@ import { describe, it, expect, vi } from "vitest";
 import { buildFlagTools } from "./flags.js";
 import type { ApiClient } from "../lib/api-client.js";
 import { UNTRUSTED_REPLACEMENT_CHAR } from "../lib/untrust.js";
+import { createFlagSchema, updateFlagSchema } from "../vendor/flag-schemas.js";
+import { offlineEnvironments } from "../lib/environments.test-support.js";
 
 function makeApi(): ApiClient {
   return {
@@ -38,22 +40,29 @@ const mockFlag = {
 };
 
 describe("Flag tool registry", () => {
-  it("registers exactly the 4 flag tools", () => {
-    const names = buildFlagTools({ api: makeApi() })
+  it("registers exactly the 6 flag tools", () => {
+    const names = buildFlagTools({ api: makeApi(), environments: offlineEnvironments })
       .map((t) => t.name)
       .sort();
-    expect(names).toEqual(["flag_create", "flag_get", "flag_list", "flag_update"]);
+    expect(names).toEqual([
+      "flag_create",
+      "flag_get",
+      "flag_kill",
+      "flag_list",
+      "flag_revive",
+      "flag_update",
+    ]);
   });
 
   it("every tool has a non-empty title + a substantive description", () => {
-    for (const t of buildFlagTools({ api: makeApi() })) {
+    for (const t of buildFlagTools({ api: makeApi(), environments: offlineEnvironments })) {
       expect(t.title.length).toBeGreaterThan(0);
       expect(t.description.length).toBeGreaterThan(40);
     }
   });
 
   it("create + update descriptions name the secret-key/editor scope requirement", () => {
-    const tools = buildFlagTools({ api: makeApi() });
+    const tools = buildFlagTools({ api: makeApi(), environments: offlineEnvironments });
     for (const name of ["flag_create", "flag_update"]) {
       const d = tools.find((t) => t.name === name)!.description.toLowerCase();
       expect(d).toContain("secret");
@@ -63,7 +72,10 @@ describe("Flag tool registry", () => {
 });
 
 describe("flag_create input validation", () => {
-  const tool = () => buildFlagTools({ api: makeApi() }).find((t) => t.name === "flag_create")!;
+  const tool = () =>
+    buildFlagTools({ api: makeApi(), environments: offlineEnvironments }).find(
+      (t) => t.name === "flag_create",
+    )!;
 
   it("accepts a minimal boolean flag", () => {
     const res = tool().inputSchema.safeParse({
@@ -73,6 +85,18 @@ describe("flag_create input validation", () => {
       platforms: ["web"],
     });
     expect(res.success).toBe(true);
+  });
+
+  it("defaults status to active and accepts draft, but not archived/deprecated, at create", () => {
+    const base = { key: "new_checkout", name: "x", default_value: false, platforms: ["web"] };
+    expect(createFlagSchema.parse(base).status).toBe("active");
+    expect(createFlagSchema.parse({ ...base, status: "draft" }).status).toBe("draft");
+    expect(createFlagSchema.safeParse({ ...base, status: "archived" }).success).toBe(false);
+    expect(createFlagSchema.safeParse({ ...base, status: "deprecated" }).success).toBe(false);
+  });
+
+  it("update accepts draft (the server decides whether the move is allowed)", () => {
+    expect(updateFlagSchema.safeParse({ status: "draft" }).success).toBe(true);
   });
 
   it("rejects a malformed key (uppercase / hyphen)", () => {
@@ -108,7 +132,9 @@ describe("flag_create wiring", () => {
     const api = makeApi();
     (api.post as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ data: mockFlag });
 
-    const tool = buildFlagTools({ api }).find((t) => t.name === "flag_create")!;
+    const tool = buildFlagTools({ api, environments: offlineEnvironments }).find(
+      (t) => t.name === "flag_create",
+    )!;
     const input = {
       key: "new_checkout",
       name: "New Checkout",
@@ -131,7 +157,9 @@ describe("flag_create wiring", () => {
       data: { ...mockFlag, value_type: "string", default_value: "hi\x00<script>evil</script>" },
     });
 
-    const tool = buildFlagTools({ api }).find((t) => t.name === "flag_create")!;
+    const tool = buildFlagTools({ api, environments: offlineEnvironments }).find(
+      (t) => t.name === "flag_create",
+    )!;
     const result = await tool.handler({
       key: "msg",
       name: "Msg",
@@ -155,7 +183,9 @@ describe("flag_create wiring", () => {
       },
     });
 
-    const tool = buildFlagTools({ api }).find((t) => t.name === "flag_create")!;
+    const tool = buildFlagTools({ api, environments: offlineEnvironments }).find(
+      (t) => t.name === "flag_create",
+    )!;
     const result = await tool.handler({
       key: "cfg",
       name: "Cfg",
@@ -178,7 +208,9 @@ describe("flag_create wiring", () => {
       },
     });
 
-    const tool = buildFlagTools({ api }).find((t) => t.name === "flag_create")!;
+    const tool = buildFlagTools({ api, environments: offlineEnvironments }).find(
+      (t) => t.name === "flag_create",
+    )!;
     const result = await tool.handler({
       key: "new_checkout",
       name: "x",
@@ -193,6 +225,40 @@ describe("flag_create wiring", () => {
   });
 });
 
+describe("draft and kill state in the text channel", () => {
+  it("flag_create says it created a DRAFT, and that rules do not apply yet", async () => {
+    const api = makeApi();
+    (api.post as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: { ...mockFlag, status: "draft" },
+    });
+    const tool = buildFlagTools({ api, environments: offlineEnvironments }).find(
+      (t) => t.name === "flag_create",
+    )!;
+    const result = await tool.handler({
+      key: "new_checkout",
+      name: "x",
+      default_value: false,
+      platforms: ["web"],
+      status: "draft",
+    });
+    const text = (result.content[0] as { text: string }).text;
+    expect(text).toContain("DRAFT");
+    expect(text).not.toContain("until a rule overrides");
+  });
+
+  it("flag_get surfaces killed: true in the text the model reads", async () => {
+    const api = makeApi();
+    (api.get as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: { ...mockFlag, killed: true },
+    });
+    const tool = buildFlagTools({ api, environments: offlineEnvironments }).find(
+      (t) => t.name === "flag_get",
+    )!;
+    const result = await tool.handler({ id: FLAG_ID });
+    expect((result.content[0] as { text: string }).text).toContain("KILLED");
+  });
+});
+
 describe("flag_update wiring", () => {
   it("strips id from the body and PATCHes /v1/flags/:id", async () => {
     const api = makeApi();
@@ -200,20 +266,26 @@ describe("flag_update wiring", () => {
       data: { ...mockFlag, status: "archived" },
     });
 
-    const tool = buildFlagTools({ api }).find((t) => t.name === "flag_update")!;
+    const tool = buildFlagTools({ api, environments: offlineEnvironments }).find(
+      (t) => t.name === "flag_update",
+    )!;
     await tool.handler({ id: FLAG_ID, status: "archived" });
 
     expect(api.patch).toHaveBeenCalledWith(`/v1/flags/${FLAG_ID}`, { status: "archived" });
   });
 
   it("rejects an invalid status value at the boundary", () => {
-    const tool = buildFlagTools({ api: makeApi() }).find((t) => t.name === "flag_update")!;
+    const tool = buildFlagTools({ api: makeApi(), environments: offlineEnvironments }).find(
+      (t) => t.name === "flag_update",
+    )!;
     const res = tool.inputSchema.safeParse({ id: FLAG_ID, status: "paused" });
     expect(res.success).toBe(false);
   });
 
   it("requires a uuid id", () => {
-    const tool = buildFlagTools({ api: makeApi() }).find((t) => t.name === "flag_update")!;
+    const tool = buildFlagTools({ api: makeApi(), environments: offlineEnvironments }).find(
+      (t) => t.name === "flag_update",
+    )!;
     const res = tool.inputSchema.safeParse({ id: "not-a-uuid", name: "x" });
     expect(res.success).toBe(false);
   });
@@ -227,7 +299,9 @@ describe("flag_list", () => {
       pagination: { cursor: null, has_more: false },
     });
 
-    const tool = buildFlagTools({ api }).find((t) => t.name === "flag_list")!;
+    const tool = buildFlagTools({ api, environments: offlineEnvironments }).find(
+      (t) => t.name === "flag_list",
+    )!;
     await tool.handler({ status: "active", platform: "web", limit: 20 });
 
     expect(api.get).toHaveBeenCalledWith("/v1/flags", {
@@ -244,7 +318,9 @@ describe("flag_list", () => {
       pagination: { cursor: null, has_more: false },
     });
 
-    const tool = buildFlagTools({ api }).find((t) => t.name === "flag_list")!;
+    const tool = buildFlagTools({ api, environments: offlineEnvironments }).find(
+      (t) => t.name === "flag_list",
+    )!;
     const result = await tool.handler({ limit: 20 });
 
     const sc = result.structuredContent as { flags: Array<{ name: string }> };

@@ -17,8 +17,20 @@ export const userGroupKeySchema = z.string().regex(groupKeyRegex, {
     "Group key must start with a lowercase letter, be 2–128 chars, use only lowercase letters, numbers, underscores.",
 });
 
+/**
+ * Keys owned by Sheepit (system-managed groups, `user_groups.system_kind`).
+ * Customers cannot create them; the API refuses edits to the real row with
+ * 409 GROUP_SYSTEM_MANAGED. Mirrors packages/shared/src/schemas/user-groups.ts.
+ */
+export const RESERVED_USER_GROUP_KEYS = ["employees"] as const;
+
 export const createUserGroupSchema = z.object({
-  key: userGroupKeySchema,
+  key: userGroupKeySchema.refine(
+    (k) => !(RESERVED_USER_GROUP_KEYS as readonly string[]).includes(k),
+    {
+      message: "Managed by Sheepit (employees).",
+    },
+  ),
   name: z.string().min(1).max(200),
   description: z.string().max(1000).optional(),
 });
@@ -44,10 +56,16 @@ export const addUserGroupMemberSchema = z
     /** Convenience: lookup by email. Server resolves to user_id and 4xxs if
      *  the email matches no user in the project's reach. */
     email: z.string().email().max(320).optional(),
+    /** The value the customer's app passed to the SDK's `identify(userId:)`.
+     *  Free text on purpose — it is the CUSTOMER's id space, and it is the
+     *  string the flag evaluator compares against, so anything rejected here
+     *  is a device that can never be targeted by a group rule. */
+    identified_user_id: z.string().min(1).max(256).optional(),
   })
-  .refine((v) => Boolean(v.user_id) !== Boolean(v.email), {
-    message: "Provide exactly one of user_id or email.",
-  });
+  .refine(
+    (v) => [v.user_id, v.email, v.identified_user_id].filter((x) => x !== undefined).length === 1,
+    { message: "Provide exactly one of user_id, email or identified_user_id." },
+  );
 
 export const userGroupMemberListQuerySchema = z.object({
   cursor: z.string().uuid().optional(),

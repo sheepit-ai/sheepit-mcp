@@ -6,12 +6,9 @@
  * experiment + success metric + budget + schedule into a single object an
  * LLM can reason about end-to-end.
  *
- * State machine (enforced server-side):
- *
- *   draft → scheduled → running → paused → running → completed → archived
- *
- * Mutations via PATCH are only allowed in `draft | paused`. Transitions go
- * through dedicated endpoints with preview/apply discipline on /launch.
+ * Sheepit never sends: the customer sends from their own tools and tags
+ * links with `utm_campaign=<key>`. Mutations via PATCH are only allowed in
+ * `draft | paused`. Status values are kept to match the API's stored enum.
  */
 
 import { z } from "zod";
@@ -187,7 +184,7 @@ export const createCampaignSchema = z.object({
 });
 export type CreateCampaignInput = z.infer<typeof createCampaignSchema>;
 
-// ── Update (draft|paused only) ──────────────────────────────────────────
+// ── Update (any status but archived) ─────────────────────────────────
 
 /**
  * PATCH semantics for nullable-optional fields:
@@ -235,31 +232,10 @@ export const campaignListQuerySchema = z.object({
 });
 export type CampaignListQuery = z.infer<typeof campaignListQuerySchema>;
 
-// ── Launch (preview/apply) ──────────────────────────────────────────────
-
-/**
- * Launch is the only state-transition with user-visible side effects
- * (scheduled or running with budget burn). To prevent an LLM firing
- * launches without intent, the body MUST carry a `preview_token` returned
- * by a prior `POST /campaigns/:id/preview` call. The token is minted +
- * verified server-side and is single-use.
- */
-export const launchCampaignSchema = z.object({
-  /** Token minted by `POST /v1/campaigns/:id/preview`. */
-  preview_token: z.string().min(43).max(64),
-  /** Optional: skip the schedule and start running now even if
-   *  scheduled_start is in the future. Off by default. */
-  launch_now: z.boolean().default(false),
-});
-export type LaunchCampaignInput = z.infer<typeof launchCampaignSchema>;
-
 // ── State-transition stubs ──────────────────────────────────────────────
 //
-// `.strict()` on every transition body — extra fields are an LLM "did you
-// mean to set X?" smell, and silently dropping them masks intent. A loud
-// 400 is better than quiet success-with-discarded-input.
+// `.strict()` — extra fields are an LLM "did you mean to set X?" smell, and
+// silently dropping them masks intent. Launch / pause / resume / complete
+// were removed with the send stack (Sheepit never sends).
 
-export const pauseCampaignSchema = z.object({ reason: z.string().max(500).optional() }).strict();
-export const resumeCampaignSchema = z.object({}).strict();
-export const completeCampaignSchema = z.object({ reason: z.string().max(500).optional() }).strict();
 export const archiveCampaignSchema = z.object({}).strict();

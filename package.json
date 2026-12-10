@@ -1,14 +1,15 @@
 {
   "name": "@sheepit-ai/mcp",
-  "version": "1.0.2",
-  "description": "Sheepit MCP server — Claude / Cursor / Codex talk to your Sheepit project (campaigns, flags, experiments, dashboards) directly from the IDE",
+  "version": "0.13.1",
+  "mcpName": "ai.sheepit/sheepit",
+  "description": "Sheepit MCP server — Claude / Cursor / Codex talk to your Sheepit project (campaign measurement, flags, experiments, dashboards) directly from the IDE",
   "license": "MIT",
   "author": "GoaTech AI LLC",
-  "homepage": "https://github.com/sheepit-ai/sheepit-mcp#readme",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/sheepit-ai/sheepit-mcp.git"
   },
+  "homepage": "https://github.com/sheepit-ai/sheepit-mcp#readme",
   "bugs": {
     "url": "https://github.com/sheepit-ai/sheepit-mcp/issues"
   },
@@ -19,13 +20,13 @@
     "claude",
     "cursor",
     "ai",
-    "growth",
-    "campaigns",
+    "campaign-measurement",
     "feature-flags",
-    "experiments"
+    "experiments",
+    "analytics"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "type": "module",
   "bin": {
@@ -33,24 +34,26 @@
   },
   "main": "./dist/index.js",
   "files": [
+    "CHANGELOG.md",
     "LICENSE",
     "README.md",
     "SECURITY.md",
     "dist"
   ],
   "scripts": {
-    "prebuild": "tsx scripts/gen-build-meta.ts",
+    "prebuild": "tsx scripts/gen-build-meta.ts && node scripts/gen-telemetry-target.mjs",
     "build": "tsup && chmod +x dist/index.js",
-    "predev": "tsx scripts/gen-build-meta.ts",
+    "predev": "tsx scripts/gen-build-meta.ts && node scripts/gen-telemetry-target.mjs",
     "dev": "tsx src/index.ts",
-    "pretest": "tsx scripts/gen-build-meta.ts",
+    "pretest": "tsx scripts/gen-build-meta.ts && node scripts/gen-telemetry-target.mjs",
     "test": "vitest run",
     "prepublishOnly": "pnpm build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "pretypecheck": "tsx scripts/gen-build-meta.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "smol-toml": "1.8.0",
     "zod": "^3.25.0",
     "zod-to-json-schema": "^3.24.0"
   },
@@ -59,7 +62,7 @@
     "tsup": "^8.0.0",
     "tsx": "^4",
     "typescript": "^5",
-    "vitest": "^2"
+    "vitest": "^3.2.7"
   },
   "publishConfig": {
     "access": "public"

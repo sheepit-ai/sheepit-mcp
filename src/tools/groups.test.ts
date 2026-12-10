@@ -128,6 +128,54 @@ describe("group_add_member input validation", () => {
   });
 });
 
+describe("group_add_member identified_user_id (app users)", () => {
+  // Regression: the input schema accepted identified_user_id but the handler
+  // posted only user_id/email, so the API saw no identity and answered 400.
+  it("forwards identified_user_id in the POST body", async () => {
+    const api = makeApi();
+    api.post.mockResolvedValue({
+      data: {
+        id: "m-1",
+        user_id: null,
+        identified_user_id: "tester-42",
+        added_at: "2026-10-09T12:00:00Z",
+      },
+    });
+    const tool = buildGroupTools({ api }).find((t) => t.name === "group_add_member")!;
+    const result = await tool.handler({
+      id: "00000000-0000-0000-0000-000000000001",
+      identified_user_id: "tester-42",
+    });
+    const body = api.post.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(body.identified_user_id).toBe("tester-42");
+    expect(body.user_id).toBeUndefined();
+    expect(body.email).toBeUndefined();
+    const text = (result.content[0] as { text: string }).text;
+    expect(text).toContain("tester-42");
+    expect(text).toContain("begin user-content");
+  });
+
+  it("strips identified_user_id in structuredContent too", async () => {
+    const api = makeApi();
+    api.post.mockResolvedValue({
+      data: {
+        id: "m-1",
+        user_id: null,
+        identified_user_id: "tester\x00<b>",
+        added_at: "2026-10-09T12:00:00Z",
+      },
+    });
+    const tool = buildGroupTools({ api }).find((t) => t.name === "group_add_member")!;
+    const result = await tool.handler({
+      id: "00000000-0000-0000-0000-000000000001",
+      identified_user_id: "tester",
+    });
+    const sc = result.structuredContent as { membership: { identified_user_id: string } };
+    expect(sc.membership.identified_user_id).not.toContain("\x00");
+    expect(sc.membership.identified_user_id).not.toContain("<");
+  });
+});
+
 describe("group_add_member sanitisation (MF-4)", () => {
   it("wraps customer-controlled email before echoing into text", async () => {
     const api = makeApi();

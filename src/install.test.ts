@@ -90,6 +90,35 @@ describe("sheepit-mcp install", () => {
     expect(cfg.mcpServers.goatech).toBeUndefined();
   });
 
+  it("--client=claude-code writes user-scoped ~/.claude.json mcpServers", async () => {
+    // Regression: our installer used to skip Claude Code entirely, so a
+    // logged-in dogfooder had zero Sheepit tools in the very harness this
+    // repo is built inside (investigated 2026-06-27). Claude Code reads
+    // user-scoped servers from ~/.claude.json's top-level `mcpServers`.
+    await runInstallFresh(["--yes", "--client=claude-code"]);
+    const path = join(tmpHome, ".claude.json");
+    expect(existsSync(path)).toBe(true);
+    const cfg = JSON.parse(readFileSync(path, "utf8"));
+    expect(cfg.mcpServers.sheepit).toEqual(NEW_ENTRY);
+  });
+
+  it("--client=claude-code is idempotent — preserves other keys, no backup on no-op", async () => {
+    // ~/.claude.json holds the user's whole Claude Code state (project
+    // history etc.). Re-running install must merge into it, not clobber it,
+    // and an identical entry must be a true no-op (no multi-MB .bak copy).
+    const path = join(tmpHome, ".claude.json");
+    writeFileSync(
+      path,
+      JSON.stringify({ projects: { "/some/proj": {} }, mcpServers: { sheepit: NEW_ENTRY } }),
+    );
+    await runInstallFresh(["--yes", "--client=claude-code"]);
+    const cfg = JSON.parse(readFileSync(path, "utf8"));
+    expect(cfg.projects).toEqual({ "/some/proj": {} });
+    expect(cfg.mcpServers.sheepit).toEqual(NEW_ENTRY);
+    const backups = readdirSync(tmpHome).filter((n) => n.includes(".claude.json.bak."));
+    expect(backups).toEqual([]);
+  });
+
   it("--yes preserves other top-level keys + other mcpServers entries", async () => {
     const path = claudeDesktopPath();
     const dir = path.substring(0, path.lastIndexOf("/"));

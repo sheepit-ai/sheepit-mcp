@@ -21,9 +21,19 @@ export interface ToolHandlerResult {
  * the server runs `safeParse(req.params.arguments)` against `inputSchema`
  * before invoking `handler`.
  */
+export interface ToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
 export interface Tool {
   name: string;
   title: string;
+  /** MCP tool annotations, advertised in `tools/list` when present. */
+  annotations?: ToolAnnotations;
   description: string;
   inputSchema: ZodTypeAny;
   handler: (input: unknown) => Promise<ToolHandlerResult>;
@@ -37,6 +47,7 @@ export function defineTool<S extends ZodTypeAny>(tool: {
   name: string;
   title: string;
   description: string;
+  annotations?: ToolAnnotations;
   inputSchema: S;
   handler: (input: z.infer<S>) => Promise<ToolHandlerResult>;
 }): Tool {
@@ -44,6 +55,7 @@ export function defineTool<S extends ZodTypeAny>(tool: {
     name: tool.name,
     title: tool.title,
     description: tool.description,
+    ...(tool.annotations ? { annotations: tool.annotations } : {}),
     inputSchema: tool.inputSchema,
     handler: (input) => tool.handler(input as z.infer<S>),
   };

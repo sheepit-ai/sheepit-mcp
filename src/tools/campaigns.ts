@@ -3,10 +3,9 @@
  * with a tight, LLM-friendly Zod input schema + a structured-content
  * response that summarises what happened in plain English.
  *
- * The preview/apply discipline (every /launch requires a fresh
- * snapshot-bound `preview_token`) is preserved by exposing them as two
- * separate tools — `campaign_preview` returns the token, `campaign_launch`
- * consumes it. An LLM cannot launch without first previewing.
+ * Sheepit never sends: a campaign here is a registry entry (key + goal +
+ * success metric) that tags the customer's own sends so Sheepit can measure
+ * them. Launch / pause / destination tools were removed (slice S0).
  *
  * Description prose on every tool repeats the trinary update semantics
  * (omit = preserve, null = clear, value = set) because LLMs treat tool
@@ -17,14 +16,16 @@ import { z } from "zod";
 import {
   archiveCampaignSchema,
   campaignListQuerySchema,
-  completeCampaignSchema,
   createCampaignSchema,
-  launchCampaignSchema,
-  pauseCampaignSchema,
-  resumeCampaignSchema,
   updateCampaignSchema,
 } from "../vendor/index.js";
 import type { ApiClient } from "../lib/api-client.js";
+import {
+  type EnvironmentResolver,
+  describeScope,
+  environmentSlugField,
+  scopeStructured,
+} from "../lib/environments.js";
 import { wrapUntrusted, sanitizeUntrustedFields } from "../lib/untrust.js";
 
 // Fields customers populate on a Campaign that round-trip via the
@@ -59,6 +60,7 @@ import { type Tool, defineTool } from "./define.js";
 
 interface CampaignsToolDeps {
   api: ApiClient;
+  environments: EnvironmentResolver;
 }
 
 interface CampaignEnvelope {
@@ -68,17 +70,6 @@ interface CampaignEnvelope {
     name: string;
     status: string;
     [k: string]: unknown;
-  };
-}
-
-interface PreviewEnvelope {
-  data: {
-    campaign_id: string;
-    launchable: boolean;
-    validation_errors: Array<{ field: string; message: string }>;
-    plan: Record<string, unknown>;
-    preview_token: string | null;
-    preview_token_expires_at: string | null;
   };
 }
 
@@ -98,7 +89,7 @@ interface ResultsEnvelope {
 
 const idParam = z.object({ id: z.string().uuid().describe("Campaign UUID.") });
 
-export function buildCampaignTools({ api }: CampaignsToolDeps): Tool[] {
+export function buildCampaignTools({ api, environments }: CampaignsToolDeps): Tool[] {
   return [
     defineTool({
       name: "campaign_list",
@@ -162,32 +153,45 @@ export function buildCampaignTools({ api }: CampaignsToolDeps): Tool[] {
       name: "campaign_create",
       title: "Create a campaign (draft)",
       description:
-        "Create a new campaign in `draft` status. The campaign isn't running until you call campaign_preview followed by campaign_launch. " +
-        "Channels: each entry needs a `kind` (email|meta|google|tiktok|linkedin|webhook). " +
-        "Audience: array of RuleCondition `{field, op, values[]}`. " +
-        "Success metric: `{event_name, window_seconds?}` — defaults to a 7-day conversion window.",
-      inputSchema: createCampaignSchema,
+        "Register a campaign (`key`, name, goal, success metric) in `draft` status so Sheepit can measure it. " +
+        "Sheepit NEVER sends: the customer sends from their own email / ads / push tool, tagging links with `utm_campaign=<key>`. " +
+        "Nothing is delivered by creating a campaign; there is no launch step. " +
+        "`channels`, `creative` and `budget` are legacy fields kept until a schema cleanup: they are stored but never sent, so leave them out and never present a channel kind (email, meta, google, ...) to the user as a working delivery path. " +
+        "Success metric: `{event_name, window_seconds?}` — defaults to a 7-day conversion window. " +
+        "Pass `environment` (a slug from `environment_list`) or `environment_id` to tie it to one environment; omit both for every environment (the saved global default is not applied to this write).",
+      inputSchema: createCampaignSchema.extend({ environment: environmentSlugField.optional() }),
       async handler(input) {
-        const res = await api.post<CampaignEnvelope>("/v1/campaigns", input);
+        const { environment, environment_id, ...rest } = input;
+        const selection = await environments.select({ environment, environment_id }, "all", {
+          sticky: false,
+        });
+        if (!selection.ok) return selection.result;
+        const { scope } = selection;
+        const res = await api.post<CampaignEnvelope>("/v1/campaigns", {
+          ...rest,
+          ...(scope.kind === "one" ? { environment_id: scope.send } : {}),
+        });
         return {
           content: [
             {
               type: "text",
-              text: `Created draft campaign ${wrapUntrusted(res.data.name)} (${wrapUntrusted(res.data.key)}). Next step: call campaign_preview to validate launch readiness.`,
+              text: `Created draft campaign ${wrapUntrusted(res.data.name)} (${wrapUntrusted(res.data.key)}) for ${describeScope(scope)}. Tag your own sends with utm_campaign=<key>, then read results with insights_query or campaign_results.`,
             },
           ],
-          structuredContent: { campaign: sanitizeUntrustedFields(res.data, CAMPAIGN_FIELDS) },
+          structuredContent: {
+            environment: scopeStructured(scope),
+            campaign: sanitizeUntrustedFields(res.data, CAMPAIGN_FIELDS),
+          },
         };
       },
     }),
 
     defineTool({
       name: "campaign_update",
-      title: "Update a campaign (draft|paused only)",
+      title: "Update a campaign",
       description:
-        "Patch a campaign. ALLOWED only in `draft` or `paused` state. " +
-        "Trinary semantics for nullable fields: omit a field to PRESERVE its current value, send null to CLEAR, send a value to SET. " +
-        "Editing audience / channels / creative will INVALIDATE any outstanding preview_token (re-preview to get a fresh one).",
+        "Patch a campaign. Allowed in any status except `archived`. " +
+        "Trinary semantics for nullable fields: omit a field to PRESERVE its current value, send null to CLEAR, send a value to SET.",
       inputSchema: updateCampaignSchema.extend({ id: z.string().uuid() }),
       async handler(input) {
         const { id, ...body } = input;
@@ -205,121 +209,9 @@ export function buildCampaignTools({ api }: CampaignsToolDeps): Tool[] {
     }),
 
     defineTool({
-      name: "campaign_preview",
-      title: "Preview & validate a campaign before launching",
-      description:
-        "Dry-run the campaign and return the launch plan + a single-use `preview_token`. The token is bound to the current state of audience/channels/creative/metric/budget/schedule and ALL of these must be present and valid for the token to be returned. Pass the token to campaign_launch within 5 minutes — editing the campaign in between invalidates it.",
-      inputSchema: idParam,
-      async handler({ id }) {
-        const res = await api.post<PreviewEnvelope>(`/v1/campaigns/${id}/preview`, {});
-        // validation_errors.field/message are server-generated, but an
-        // attacker can craft customer input that the server echoes back
-        // (e.g. a campaign name with a sentinel forge that surfaces in an
-        // error). Strip defensively.
-        sanitizeUntrustedFields(res.data, [
-          "validation_errors.*.field",
-          "validation_errors.*.message",
-        ]);
-        if (!res.data.launchable) {
-          return {
-            content: [
-              {
-                type: "text",
-                text:
-                  "Campaign is NOT launchable yet. Issues:\n" +
-                  res.data.validation_errors.map((e) => ` • ${e.field}: ${e.message}`).join("\n"),
-              },
-            ],
-            structuredContent: res.data,
-            isError: false,
-          };
-        }
-        return {
-          content: [
-            {
-              type: "text",
-              text:
-                "Campaign is launchable. Plan summary:\n" +
-                JSON.stringify(res.data.plan, null, 2) +
-                `\n\nPass preview_token "${res.data.preview_token}" to campaign_launch to actually start it.`,
-            },
-          ],
-          structuredContent: res.data,
-        };
-      },
-    }),
-
-    defineTool({
-      name: "campaign_launch",
-      title: "Launch a previewed campaign",
-      description:
-        "Move a campaign from draft|paused → scheduled|running. REQUIRES a fresh `preview_token` from campaign_preview. The token is single-use and snapshot-bound — if anything changed since preview, re-run campaign_preview to get a new token.",
-      inputSchema: launchCampaignSchema.extend({ id: z.string().uuid() }),
-      async handler(input) {
-        const { id, ...body } = input;
-        const res = await api.post<CampaignEnvelope>(`/v1/campaigns/${id}/launch`, body);
-        return {
-          content: [
-            {
-              type: "text",
-              text: `✓ Campaign ${wrapUntrusted(res.data.name)} is now ${res.data.status}.`,
-            },
-          ],
-          structuredContent: { campaign: sanitizeUntrustedFields(res.data, CAMPAIGN_FIELDS) },
-        };
-      },
-    }),
-
-    defineTool({
-      name: "campaign_pause",
-      title: "Pause a running campaign",
-      description:
-        "Pause a scheduled or running campaign. Pause is reversible via campaign_resume.",
-      inputSchema: pauseCampaignSchema.extend({ id: z.string().uuid() }),
-      async handler({ id, reason }) {
-        const res = await api.post<CampaignEnvelope>(`/v1/campaigns/${id}/pause`, { reason });
-        return {
-          content: [{ type: "text", text: `Paused ${wrapUntrusted(res.data.name)}.` }],
-          structuredContent: { campaign: sanitizeUntrustedFields(res.data, CAMPAIGN_FIELDS) },
-        };
-      },
-    }),
-
-    defineTool({
-      name: "campaign_resume",
-      title: "Resume a paused campaign",
-      description:
-        "Resume a paused campaign (paused → running). Re-validates launchability — empty audience / channels / creative / metric will reject.",
-      inputSchema: resumeCampaignSchema.extend({ id: z.string().uuid() }),
-      async handler({ id }) {
-        const res = await api.post<CampaignEnvelope>(`/v1/campaigns/${id}/resume`, {});
-        return {
-          content: [{ type: "text", text: `Resumed ${wrapUntrusted(res.data.name)}.` }],
-          structuredContent: { campaign: sanitizeUntrustedFields(res.data, CAMPAIGN_FIELDS) },
-        };
-      },
-    }),
-
-    defineTool({
-      name: "campaign_complete",
-      title: "Mark a campaign as completed",
-      description:
-        "Move a scheduled / running / paused campaign to `completed`. Terminal — only `archive` follows.",
-      inputSchema: completeCampaignSchema.extend({ id: z.string().uuid() }),
-      async handler({ id, reason }) {
-        const res = await api.post<CampaignEnvelope>(`/v1/campaigns/${id}/complete`, { reason });
-        return {
-          content: [{ type: "text", text: `Completed ${wrapUntrusted(res.data.name)}.` }],
-          structuredContent: { campaign: sanitizeUntrustedFields(res.data, CAMPAIGN_FIELDS) },
-        };
-      },
-    }),
-
-    defineTool({
       name: "campaign_archive",
       title: "Archive a campaign",
-      description:
-        "Archive a completed (or never-launched draft) campaign. Removes it from the default list view but keeps history.",
+      description: "Archive a campaign. Removes it from the default list view but keeps history.",
       inputSchema: archiveCampaignSchema.extend({ id: z.string().uuid() }),
       async handler({ id }) {
         const res = await api.post<CampaignEnvelope>(`/v1/campaigns/${id}/archive`, {});
@@ -334,7 +226,7 @@ export function buildCampaignTools({ api }: CampaignsToolDeps): Tool[] {
       name: "campaign_results",
       title: "Read latest campaign results",
       description:
-        "Fetch the latest results snapshot for a campaign. v1 only stores the latest aggregate (impressions, clicks, conversions, by_channel, by_variant); time-series snapshots land with the destinations framework.",
+        "Fetch the latest results snapshot for a campaign. Observational per-campaign aggregate, not incrementality lift: lift needs a powered randomized holdout. Nothing recomputes this snapshot since the send stack was removed, so it is usually empty until the per-campaign readout ships; use insights_query for signups/conversions by utm_campaign.",
       inputSchema: idParam,
       async handler({ id }) {
         const res = await api.get<ResultsEnvelope>(`/v1/campaigns/${id}/results`);

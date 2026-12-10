@@ -21,6 +21,12 @@
 
 import { z } from "zod";
 import type { ApiClient } from "../lib/api-client.js";
+import {
+  type EnvironmentResolver,
+  describeScope,
+  environmentSlugField,
+  scopeStructured,
+} from "../lib/environments.js";
 import { wrapUntrusted, sanitizeUntrustedFields } from "../lib/untrust.js";
 import { type Tool, defineTool } from "./define.js";
 
@@ -79,6 +85,9 @@ interface ReleaseItem {
   rollout_pct: number;
   health_status: string | null;
   health_score: number | null;
+  /** Absent on servers older than BYOC 0.5.0. */
+  signals_measured?: number | null;
+  limited_data?: boolean;
   crash_free_rate: number | null;
   error_rate: number | null;
   p50_latency_ms: number | null;
@@ -119,11 +128,17 @@ interface HealthSnapshotEnvelope {
     total_sessions: number | null;
     crash_free_rate: number | null;
     error_rate: number | null;
+    handled_errors?: number | null;
+    /** Refused crash reports beside (never inside) crash_free_rate; null/absent on older servers. */
+    throttled_crash_reports?: number | null;
     p50_api_latency_ms: number | null;
     p95_api_latency_ms: number | null;
     conversion_rate: number | null;
     health_score: number | null;
     health_status: string | null;
+    /** Absent on servers older than BYOC 0.5.0. */
+    signals_measured?: number | null;
+    limited_data?: boolean;
     prev_release_id: string | null;
     crash_rate_delta: number | null;
     latency_delta_ms: number | null;
@@ -161,6 +176,7 @@ interface RegressionsEnvelope {
 
 interface ReleaseToolDeps {
   api: ApiClient;
+  environments: EnvironmentResolver;
 }
 
 /**
@@ -187,9 +203,33 @@ function regressionLine(r: ReleaseItem): string {
 
 // ── Input schemas ────────────────────────────────────────────────────────────
 
+/**
+ * The canonical release platforms (`PLATFORM_CANONICAL` in the shared package, which this
+ * published package cannot import — pinned by `release-platforms.contract.test.ts`), plus the
+ * two spellings older callers send: `backend` (the API reads it as `server`) and `all`.
+ */
+export const RELEASE_LIST_PLATFORMS = [
+  "web",
+  "ios",
+  "ipados",
+  "macos",
+  "tvos",
+  "watchos",
+  "android",
+  "server",
+  "backend",
+  "all",
+] as const;
+
 const listInputSchema = z.object({
   environment_id: z.string().uuid().optional().describe("Filter to a specific environment."),
-  platform: z.enum(["ios", "android", "web", "backend", "all"]).optional(),
+  environment: environmentSlugField.optional(),
+  platform: z
+    .enum(RELEASE_LIST_PLATFORMS)
+    .optional()
+    .describe(
+      "Filter by platform. `backend` is the legacy spelling of `server`; `all` (or omitting it) lists every platform.",
+    ),
   channel: z.enum(["internal", "beta", "canary", "production"]).optional(),
   status: z
     .enum(["created", "deploying", "rolling_out", "active", "paused", "rolled_back", "superseded"])
@@ -205,6 +245,7 @@ const healthInputSchema = z.object({
     .uuid()
     .optional()
     .describe("Filter health snapshot to a specific environment."),
+  environment: environmentSlugField.optional(),
   window_minutes: z.coerce
     .number()
     .int()
@@ -221,6 +262,7 @@ const regressionsInputSchema = z.object({
     .optional()
     .describe("ISO timestamp lower bound. Defaults to 24 h ago."),
   environment_id: z.string().uuid().optional().describe("Filter regressions to one environment."),
+  environment: environmentSlugField.optional(),
   limit: z.coerce
     .number()
     .int()
@@ -232,7 +274,12 @@ const regressionsInputSchema = z.object({
 
 // ── Tool builder ─────────────────────────────────────────────────────────────
 
-export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
+/** An unscored release (status "unknown", or no number) reads "unknown", never a bare 0 or "?". */
+function scoreText(score: number | null, status: string | null): string {
+  return typeof score === "number" && status !== "unknown" ? String(score) : "unknown";
+}
+
+export function buildReleaseTools({ api, environments }: ReleaseToolDeps): Tool[] {
   return [
     // ── release_list ───────────────────────────────────────────────────────
 
@@ -249,9 +296,14 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
         "and release_regressions to find releases that got WORSE.",
       inputSchema: listInputSchema,
       async handler(input) {
+        const selection = await environments.select(input, "all");
+        if (!selection.ok) return selection.result;
+        const { scope } = selection;
         const query: Record<string, string | number | boolean | undefined> = {};
-        if (input.environment_id) query.environment_id = input.environment_id;
-        if (input.platform) query.platform = input.platform;
+        if (scope.kind === "one") query.environment_id = scope.send;
+        // `all` means no platform filter. Forwarded, the API matches it literally (rows stored as
+        // "all"), and an agent would report "no releases" for the whole project.
+        if (input.platform && input.platform !== "all") query.platform = input.platform;
         if (input.channel) query.channel = input.channel;
         if (input.status) query.status = input.status;
         if (input.cursor) query.cursor = input.cursor;
@@ -281,7 +333,11 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
                       : "";
                   return (
                     ` • ${wrapUntrusted(r.version)} [${r.platform}/${r.channel}] ` +
-                    `${verdict} score=${r.health_score ?? "?"} ${cfr}${regr} — id ${r.id}`
+                    `${verdict} score=${scoreText(r.health_score, r.health_status)}` +
+                    (r.limited_data === true
+                      ? ` (limited data: ${r.signals_measured ?? "?"} of 4 signals)`
+                      : "") +
+                    ` ${cfr}${regr} — id ${r.id}`
                   );
                 })
                 .join("\n");
@@ -294,10 +350,11 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
           content: [
             {
               type: "text",
-              text: `${res.data.length} release${res.data.length === 1 ? "" : "s"}:\n${lines}`,
+              text: `${res.data.length} release${res.data.length === 1 ? "" : "s"} in ${describeScope(scope)}:\n${lines}`,
             },
           ],
           structuredContent: {
+            environment: scopeStructured(scope),
             releases: res.data.map((r) => ({
               id: r.id,
               version: r.version,
@@ -307,6 +364,9 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
               rollout_pct: r.rollout_pct,
               health_status: r.health_status,
               health_score: r.health_score,
+              // null from servers older than BYOC 0.5.0 (unknown, not "full data").
+              signals_measured: r.signals_measured ?? null,
+              limited_data: r.limited_data ?? null,
               crash_free_rate: r.crash_free_rate,
               error_rate: r.error_rate,
               // p50 + p99 both surfaced for parity with release_health's
@@ -337,16 +397,35 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
         "Return the full pre-computed health verdict and all four signals (crash-free, error rate, " +
         "p95 latency, conversion) for ONE release, plus code context (commit SHA, PR number, PR title, " +
         "branch, commit count) and the delta vs the prior release. " +
+        "A server API key (dashboard or automation) reads health only for releases in its OWN " +
+        "environment; for a release elsewhere this tool says so, and `release_list` with " +
+        "`environment` still shows its rates. A `sheepit login` key reads any environment of its " +
+        "project (servers 0.6+; an older server limits it to Production like a server key). " +
         "health_status and health_score are authoritative — narrate " +
         "them, never derive your own verdict from the individual rates. " +
+        "When limited_data is true the score rests on only signals_measured of the four signals " +
+        "(typically crash-free and error rate, with no latency or conversion): say so, and call it an " +
+        "early sign rather than a verdict. " +
         "When the release is regressing, also narrates the pre-computed regression confidence tier " +
         "(emerging = drop seen, confidence building; confirmed = regression gate fired) plus its " +
         "evidence (crash-free delta, prior version, sessions) — narrate the tier, never compute it. " +
         "conversion_rate may be null when business metrics are not instrumented for this project; " +
-        "do not treat null as 0%.",
+        "do not treat null as 0%. " +
+        "error_rate and health_score exclude HANDLED errors (captured via captureError, type='handled') " +
+        "and SDK-internal errors, matching crash-free / stability metrics elsewhere in the industry; " +
+        "handled errors are reported separately as handled_errors (a count in the same window) so they " +
+        "stay visible without moving the verdict. " +
+        "If handled_errors is absent from the response, the server (e.g. an older self-hosted install) " +
+        "predates this rule and its error_rate still INCLUDES handled errors — say so instead of " +
+        "claiming the exclusion.",
       inputSchema: healthInputSchema,
       async handler(input) {
-        const { release_id, environment_id, window_minutes } = input;
+        const { release_id, window_minutes } = input;
+        // Only an environment passed to THIS call is sent, never the saved global one: the API
+        // compares the query's environment with the release's and refuses a mismatch (#1366).
+        const selection = await environments.select(input, "all", { sticky: false });
+        if (!selection.ok) return selection.result;
+        const environment_id = selection.scope.kind === "one" ? selection.scope.send : undefined;
 
         // Fetch health snapshot + release detail in parallel to build the full
         // four-signal + code context response without two sequential round-trips.
@@ -395,7 +474,48 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
         // window" for data that will never arrive. (Symmetric with the detail
         // branch above; same guard, same safe default for null/non-object reason.)
         if (healthSettled.status === "rejected") {
-          const healthReason = healthSettled.reason as { status?: number } | undefined;
+          const healthReason = healthSettled.reason as
+            | { status?: number; code?: string }
+            | undefined;
+          // Two causes. A query `environment` that differs from the release's is a mismatch the
+          // caller made (a login key on 0.6+ servers is never gated by its own environment).
+          // Otherwise a SERVER key is pinned to its own environment (`release-health-scope.ts`).
+          // No key or role reaches it, so the generic 403 hint ("try an admin key") would mislead.
+          if (healthReason?.status === 403 && healthReason.code === "SCOPE_REQUIRED") {
+            const releaseEnv = typeof d.environment_id === "string" ? d.environment_id : null;
+            const releaseScope = releaseEnv ? await environments.scopeOf(releaseEnv) : null;
+            const releaseText = releaseScope ? describeScope(releaseScope) : "another environment";
+            const asked = environment_id !== undefined && environment_id !== releaseEnv;
+            let hint: string;
+            if (asked) {
+              hint =
+                `You asked for a different environment than the release's. Retry without \`environment\`` +
+                `${releaseScope ? `, or with ${releaseText}` : ""}.`;
+            } else {
+              const keySelection = await environments.select({}, "key", { sticky: false });
+              const keyText = keySelection.ok
+                ? describeScope(keySelection.scope)
+                : "its own environment";
+              hint =
+                `This server API key reads release health only in ${keyText}, so no \`environment\` value reaches it ` +
+                "(on 0.6+ servers a key from `sheepit login` reads any environment of its project). " +
+                "Its rates are in `release_list` with `environment` set to its slug, or open it in the dashboard.";
+            }
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Release ${wrapUntrusted(d.version)} is in ${releaseText}. ${hint}`,
+                },
+              ],
+              isError: true,
+              structuredContent: {
+                error: "OTHER_ENVIRONMENT",
+                release_id,
+                environment: releaseScope ? scopeStructured(releaseScope) : null,
+              },
+            };
+          }
           if (healthReason?.status !== 404) throw healthSettled.reason;
           // Build text from original (unsanitised) before mutating for structuredContent
           const versionText = wrapUntrusted(d.version);
@@ -423,6 +543,9 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
         }
 
         const h = healthSettled.value.data;
+        // A key reads only its own environment's releases (`release-health-scope.ts`), so name
+        // the snapshot's environment rather than what was asked for.
+        const healthScope = await environments.scopeOf(h.environment_id);
 
         // Build text channel from ORIGINAL strings BEFORE sanitising structuredContent.
         const versionText = wrapUntrusted(d.version);
@@ -433,7 +556,7 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
         sanitizeUntrustedFields(d, RELEASE_UNTRUSTED_FIELDS);
 
         const verdict = h.health_status ?? "unknown";
-        const score = h.health_score ?? "?";
+        const score = scoreText(h.health_score, h.health_status);
         const cfr =
           typeof h.crash_free_rate === "number" ? `${h.crash_free_rate.toFixed(2)}%` : "n/a";
         const conv =
@@ -448,12 +571,21 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
             {
               type: "text",
               text:
-                `Release ${versionText} (${d.platform}/${d.channel}) — ` +
+                `Release ${versionText} (${d.platform}/${d.channel}) in ${describeScope(healthScope)} — ` +
                 `verdict: ${verdict} (score ${score})\n` +
+                (h.limited_data === true
+                  ? `  limited data: scored from ${h.signals_measured ?? "?"} of 4 signals; an early sign, not a verdict\n`
+                  : "") +
                 `  crash-free: ${cfr}  error-rate: ${typeof h.error_rate === "number" ? `${h.error_rate.toFixed(2)}%` : "n/a"}  ` +
+                (typeof h.handled_errors === "number"
+                  ? `handled errors (not in error-rate): ${h.handled_errors}  `
+                  : "") +
                 `p95 latency: ${typeof h.p95_api_latency_ms === "number" ? `${h.p95_api_latency_ms}ms` : "n/a"}  ` +
                 `conversion: ${conv}\n` +
                 `  sessions: ${h.total_sessions ?? "n/a"}  window: ${window_minutes}min\n` +
+                (typeof h.throttled_crash_reports === "number" && h.throttled_crash_reports > 0
+                  ? `  ${h.throttled_crash_reports} more crash reports were rate-limited (not counted in crash-free)\n`
+                  : "") +
                 (h.prev_release_id
                   ? `  vs prior: crash_delta=${typeof h.crash_rate_delta === "number" ? `${h.crash_rate_delta.toFixed(2)}pp` : "n/a"}  ` +
                     `latency_delta=${typeof h.latency_delta_ms === "number" ? `${h.latency_delta_ms}ms` : "n/a"}\n`
@@ -466,9 +598,13 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
             },
           ],
           structuredContent: {
+            environment: scopeStructured(healthScope),
             verdict: {
               health_status: h.health_status,
               health_score: h.health_score,
+              // null on servers older than BYOC 0.5.0 (unknown, not "full data").
+              signals_measured: h.signals_measured ?? null,
+              limited_data: h.limited_data ?? null,
               // Durable regression verdict (narrate, never derive). Evidence is
               // numeric/enum — safe to surface unsanitised.
               regression_tier: d.regression_tier ?? null,
@@ -491,6 +627,8 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
             signals: {
               crash_free_rate: h.crash_free_rate,
               error_rate: h.error_rate,
+              handled_errors: h.handled_errors ?? null,
+              throttled_crash_reports: h.throttled_crash_reports ?? null,
               p95_api_latency_ms: h.p95_api_latency_ms,
               p50_api_latency_ms: h.p50_api_latency_ms,
               conversion_rate: h.conversion_rate,
@@ -528,8 +666,11 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
         const query: Record<string, string | number | boolean | undefined> = {
           limit: input.limit,
         };
+        const selection = await environments.select(input, "all");
+        if (!selection.ok) return selection.result;
+        const { scope } = selection;
         if (input.since) query.since = input.since;
-        if (input.environment_id) query.environment_id = input.environment_id;
+        if (scope.kind === "one") query.environment_id = scope.send;
 
         const res = await api.get<RegressionsEnvelope>("/v1/releases/regressions", query);
 
@@ -560,10 +701,11 @@ export function buildReleaseTools({ api }: ReleaseToolDeps): Tool[] {
           content: [
             {
               type: "text",
-              text: `${count} regression${count === 1 ? "" : "s"} since ${since}:\n${lines}`,
+              text: `${count} regression${count === 1 ? "" : "s"} in ${describeScope(scope)} since ${since}:\n${lines}`,
             },
           ],
           structuredContent: {
+            environment: scopeStructured(scope),
             regressions,
             since,
             count,

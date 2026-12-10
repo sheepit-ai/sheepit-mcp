@@ -8,7 +8,7 @@ does the backend enforce?" — read it before assuming a guarantee.
 
 The MCP server is a **thin client**. It holds one credential — the API
 key (or OAuth-minted token) in `~/.sheepit/credentials.json` — and sends
-it as `Authorization: Bearer` on every request to `api.goatech.ai`. That
+it as `Authorization: Bearer` on every request to `api.sheepit.ai`. That
 key is scoped to exactly one project/environment on the Sheepit side.
 
 **Everything that matters for isolation is enforced by the backend, not
@@ -19,11 +19,6 @@ by this client:**
   The MCP cannot reach another tenant's data even if a tool were asked to
   — the backend scopes every query by the key's tenant. Do not rely on,
   or add, any client-side "tenant check"; it would be security theatre.
-- **Webhook-URL SSRF protection.** `destination_create` / `destination_test`
-  accept a webhook URL, but the actual outbound fetch (and its SSRF
-  guards — private-IP / metadata-endpoint / redirect restrictions) runs
-  on the backend adapter, not in this process. The MCP only forwards the
-  URL; it does not itself fetch arbitrary user-supplied URLs.
 - **Event-quota enforcement.** Per-project ingest quotas and the
   preview daily caps are enforced server-side (`429` /
   `402 PREVIEW_LIMIT_EXCEEDED`). The MCP's own telemetry counts against
@@ -39,9 +34,8 @@ that's a backend bug to report, not an MCP one — but please report it
 Two things, both about the LLM channel rather than tenant isolation:
 
 1. **Tool-poisoning containment.** Customer- and receiver-controlled
-   strings (campaign / destination / dashboard / widget names, release
-   versions, UTM values, webhook `test` response `message`/`code`,
-   `insights_query` series names) round-trip through the LLM's context.
+   strings (campaign / dashboard / widget names, release
+   versions, UTM values, `insights_query` series names) round-trip through the LLM's context.
    A crafted value could try to hijack the agent. The MCP wraps such
    values in sentinel markers on the text channel (`wrapUntrusted`) and
    strips dangerous code points on the `structuredContent` channel

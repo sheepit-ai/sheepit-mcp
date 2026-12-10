@@ -19,20 +19,9 @@
 
 import type { ApiClient } from "./api-client.js";
 
-/**
- * Whether the user has opted out of MCP telemetry. Honors two signals:
- *   - `DO_NOT_TRACK=1` — the cross-vendor consoledonottrack.com convention.
- *   - `SHEEPIT_TELEMETRY=0` / `=false` — Sheepit's own explicit switch.
- *
- * Read at CALL time (not module load) so a long-lived server / test that
- * mutates the env between invocations sees the change. Documented in
- * README.md → "Telemetry & opt-out".
- */
-export function telemetryDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.DO_NOT_TRACK === "1") return true;
-  const t = env.SHEEPIT_TELEMETRY?.toLowerCase();
-  return t === "0" || t === "false";
-}
+/** Opt-out (`DO_NOT_TRACK` 1/true/yes/on, `SHEEPIT_TELEMETRY` 0/false/off/no): one definition, shared with pre-login. */
+import { telemetryOptedOut as telemetryDisabled } from "./prelogin-telemetry.js";
+export { telemetryDisabled };
 
 export interface TrackEventInput {
   /** Event name. Must match `^\$?[a-z][a-z0-9_]{0,255}$` server-side. */
@@ -48,7 +37,7 @@ export interface TrackEventInput {
 
 export function trackTelemetry(api: ApiClient, input: TrackEventInput): Promise<void> {
   // Opt-out short-circuit: no event leaves the process when the user set
-  // DO_NOT_TRACK=1 or SHEEPIT_TELEMETRY=0/false. Checked here (the single
+  // an opt-out value (see `telemetryOptedOut`). Checked here (the single
   // chokepoint every $mcp_* emit funnels through) so every call site —
   // tool_invoked, tools_listed, session_started, session_ended — is
   // covered without per-callsite guards.
@@ -95,4 +84,17 @@ export function classifyError(err: unknown): string {
     if (typeof e.name === "string" && e.name.length > 0) return e.name;
   }
   return "internal_error";
+}
+
+/**
+ * `error_code` for a tool result: undefined on success, `tool_outcome_unknown` when the tool said
+ * its write may or may not have landed (`structuredContent.error.outcome === "unknown"`, e.g.
+ * `project_create` after a cut-off reply or an unknown 409), else `tool_returned_error`. Lets the
+ * `$mcp_tool_invoked` stream count "may exist" results apart from plain refusals.
+ */
+export function toolResultErrorCode(result: unknown): string | undefined {
+  if ((result as { isError?: unknown } | null)?.isError !== true) return undefined;
+  const outcome = (result as { structuredContent?: { error?: { outcome?: unknown } } })
+    .structuredContent?.error?.outcome;
+  return outcome === "unknown" ? "tool_outcome_unknown" : "tool_returned_error";
 }

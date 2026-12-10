@@ -1,0 +1,66 @@
+[
+  {
+    "name": "claude code",
+    "env": { "CLAUDECODE": "1" },
+    "tty": true,
+    "expect": ["claude_code", "env"]
+  },
+  {
+    "name": "claude code prefix",
+    "env": { "CLAUDE_CODE_ENTRYPOINT": "cli" },
+    "tty": false,
+    "expect": ["claude_code", "env"]
+  },
+  {
+    "name": "cursor",
+    "env": { "CURSOR_TRACE_ID": "x", "TERM_PROGRAM": "vscode" },
+    "tty": true,
+    "expect": ["cursor", "env"]
+  },
+  {
+    "name": "codex",
+    "env": { "CODEX_SANDBOX": "seatbelt" },
+    "tty": false,
+    "expect": ["codex", "env"]
+  },
+  {
+    "name": "windsurf",
+    "env": { "WINDSURF_SESSION": "1" },
+    "tty": true,
+    "expect": ["windsurf", "env"]
+  },
+  { "name": "goose", "env": { "GOOSE_PROVIDER": "x" }, "tty": false, "expect": ["goose", "env"] },
+  { "name": "replit", "env": { "REPL_ID": "abc" }, "tty": true, "expect": ["replit", "env"] },
+  {
+    "name": "vscode terminal",
+    "env": { "TERM_PROGRAM": "vscode" },
+    "tty": true,
+    "expect": ["vscode", "heuristic"]
+  },
+  { "name": "ci", "env": { "CI": "true" }, "tty": false, "expect": ["ci", "env"] },
+  {
+    "name": "github actions",
+    "env": { "GITHUB_ACTIONS": "true" },
+    "tty": false,
+    "expect": ["ci", "env"]
+  },
+  {
+    "name": "agent wins over ci",
+    "env": { "CI": "true", "CLAUDECODE": "1" },
+    "tty": false,
+    "expect": ["claude_code", "env"]
+  },
+  { "name": "piped", "env": {}, "tty": false, "expect": ["non_tty", "heuristic"] },
+  {
+    "name": "plain terminal",
+    "env": { "TERM_PROGRAM": "Apple_Terminal" },
+    "tty": true,
+    "expect": ["none", "heuristic"]
+  },
+  {
+    "name": "empty claudecode is not set",
+    "env": { "CLAUDECODE": "" },
+    "tty": true,
+    "expect": ["none", "heuristic"]
+  }
+]

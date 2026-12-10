@@ -1,6 +1,8 @@
 /**
- * `sheepit-mcp install` — auto-write the MCP server entry into Claude
- * Desktop / Cursor / Codex config files so dogfooders don't paste JSON.
+ * `sheepit-mcp install` — auto-write the MCP server entry into the Claude
+ * Code / Claude Desktop / Cursor (JSON) and Codex (`~/.codex/config.toml`,
+ * via `./lib/codex-toml.ts`) configs of the clients installed on this
+ * machine, so dogfooders don't paste config by hand.
  *
  * Why this lives in the MCP package (not the CLI): the user has just
  * `npx`-run the MCP server. Asking them to also install the CLI just to
@@ -18,7 +20,9 @@
  *     the target's contents into a backup sidecar (PII via id_rsa /
  *     ~/.aws/credentials) or overwrite an attacker-chosen file.
  *   - Atomic write via tmp + fsync + rename so a power loss / SIGKILL
- *     mid-write can never leave a corrupted JSON config.
+ *     mid-write can never leave a corrupted config (`./lib/config-file-io.ts`).
+ *   - Without `--client=`, only clients detected on this machine (their
+ *     config dir exists) are configured; naming a client overrides that.
  *   - Re-read the config right before write and compare against the
  *     planning snapshot; bail with `skipped_race` if the user's IDE
  *     wrote to it under us (best-effort optimistic concurrency).
@@ -35,33 +39,28 @@
  * alone and still need `--force`.
  */
 
-import {
-  existsSync,
-  readFileSync,
-  writeFileSync,
-  mkdirSync,
-  copyFileSync,
-  lstatSync,
-  openSync,
-  fsyncSync,
-  closeSync,
-  renameSync,
-  unlinkSync,
-  chmodSync,
-} from "node:fs";
-import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { homedir, platform } from "node:os";
 import { stderr, stdout, exit, cwd as procCwd } from "node:process";
+import { isSymlink, readIfExists, safeWriteConfig } from "./lib/config-file-io.js";
+import { CODEX_TABLE, planCodexToml } from "./lib/codex-toml.js";
 import { detectStack, renderStackBlock } from "./stack-detect.js";
 
 interface ClientTarget {
-  id: "claude-desktop" | "cursor" | "codex";
+  id: "claude-code" | "claude-desktop" | "cursor" | "codex";
   label: string;
   configPath: string;
-  /** Anchor key under which mcpServers lives. Both Claude Desktop and
-   *  Cursor use `mcpServers` at the top level. Codex uses `tools.mcp`. */
+  /** `json`: Claude Code (user config at ~/.claude.json — what `claude mcp
+   *  add -s user` writes), Claude Desktop, and Cursor, all under a top-level
+   *  `mcpServers`. `toml`: Codex, `[mcp_servers.<name>]` tables in
+   *  ~/.codex/config.toml (https://learn.chatgpt.com/docs/extend/mcp?surface=cli). */
+  format: "json" | "toml";
+  /** JSON anchor key under which the servers map lives. Unused for TOML. */
   anchor: string[];
+  /** The client counts as installed when ANY of these exists. Without
+   *  `--client=`, `install` only configures detected clients. */
+  detectPaths: string[];
 }
 
 const SERVER_KEY = "sheepit";
@@ -130,24 +129,61 @@ function resolveTargets(): ClientTarget[] {
       ? join(process.env["APPDATA"] ?? join(home, "AppData", "Roaming"), "Cursor", "mcp.json")
       : join(home, ".cursor", "mcp.json");
 
-  const codexPath = join(home, ".codex", "config.json");
+  // Codex reads ~/.codex/config.toml. Through 0.5.0 we wrote a
+  // ~/.codex/config.json `tools.mcp` entry that Codex never reads, so a
+  // Codex "install" silently did nothing.
+  const codexPath = join(home, ".codex", "config.toml");
+
+  // Claude Code (the CLI / IDE extension — i.e. the harness this repo is
+  // built inside) reads user-scoped MCP servers from ~/.claude.json's
+  // top-level `mcpServers` on every platform. Same path `claude mcp add
+  // -s user` writes, so installing here = available in all the user's
+  // projects. Our own `install` skipping this client was why a logged-in
+  // dogfooder had no Sheepit tools in Claude Code (investigated
+  // 2026-06-27): `sheepit login` stores credentials but registers the
+  // server with nobody.
+  const claudeCodePath = join(home, ".claude.json");
 
   return [
+    {
+      id: "claude-code",
+      label: "Claude Code",
+      configPath: claudeCodePath,
+      format: "json",
+      anchor: ["mcpServers"],
+      detectPaths: [claudeCodePath, join(home, ".claude")],
+    },
     {
       id: "claude-desktop",
       label: "Claude Desktop",
       configPath: claudeDesktopPath,
+      format: "json",
       anchor: ["mcpServers"],
+      detectPaths: [dirname(claudeDesktopPath)],
     },
-    { id: "cursor", label: "Cursor", configPath: cursorPath, anchor: ["mcpServers"] },
-    { id: "codex", label: "Codex", configPath: codexPath, anchor: ["tools", "mcp"] },
+    {
+      id: "cursor",
+      label: "Cursor",
+      configPath: cursorPath,
+      format: "json",
+      anchor: ["mcpServers"],
+      detectPaths: [dirname(cursorPath)],
+    },
+    {
+      id: "codex",
+      label: "Codex",
+      configPath: codexPath,
+      format: "toml",
+      anchor: [],
+      detectPaths: [dirname(codexPath)],
+    },
   ];
 }
 
-function readJson(path: string): Record<string, unknown> {
-  if (!existsSync(path)) return {};
+function readJson(path: string, raw: string | null): Record<string, unknown> {
+  if (raw === null) return {};
   try {
-    return JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    return JSON.parse(raw) as Record<string, unknown>;
   } catch (err) {
     throw new Error(`Existing config at ${path} is not valid JSON: ${(err as Error).message}`, {
       cause: err,
@@ -194,6 +230,9 @@ interface InstallResult {
     | "already_present"
     | "skipped_exists"
     | "skipped_no_target"
+    // No trace of the client on this machine (see `detectPaths`) and the
+    // user did not name it with `--client=`.
+    | "skipped_not_detected"
     // The config path is a symlink. Following it would either leak the
     // target's contents into a backup sidecar (PII via /etc/passwd /
     // ~/.ssh/id_rsa / ~/.aws/credentials) or overwrite an attacker-chosen
@@ -216,28 +255,19 @@ function planInstall(
   // a 0644 PII channel if the target is ~/.ssh/id_rsa or
   // ~/.aws/credentials). Surface a typed skip so the user resolves
   // manually.
-  if (existsSync(target.configPath)) {
-    try {
-      if (lstatSync(target.configPath).isSymbolicLink()) {
-        return {
-          target,
-          status: "skipped_symlink",
-          detail: `${target.configPath} is a symbolic link; refusing to follow it. Resolve manually then re-run.`,
-        };
-      }
-    } catch {
-      // lstat failure on a path existsSync says exists is exotic — race
-      // with the user deleting the file mid-call. Fall through; the
-      // subsequent read/write will surface the real error.
-    }
+  if (isSymlink(target.configPath)) {
+    return {
+      target,
+      status: "skipped_symlink",
+      detail: `${target.configPath} is a symbolic link; refusing to follow it. Resolve manually then re-run.`,
+    };
   }
 
-  // Read the JSON BEFORE the planning logic so we can compare it again
+  // Read the raw file BEFORE the planning logic so we can compare it again
   // right before write — that's the S-1 race guard.
-  const initialRaw: string | null = existsSync(target.configPath)
-    ? readFileSync(target.configPath, "utf8")
-    : null;
-  const cfg = readJson(target.configPath);
+  const initialRaw = readIfExists(target.configPath);
+  if (target.format === "toml") return planCodexInstall(target, initialRaw, opts);
+  const cfg = readJson(target.configPath, initialRaw);
   const servers = (getAtPath(cfg, target.anchor) as Record<string, unknown> | undefined) ?? {};
   const existing = servers[SERVER_KEY];
   const legacyExisting = servers[LEGACY_SERVER_KEY];
@@ -275,107 +305,55 @@ function planInstall(
     };
   }
 
-  mkdirSync(dirname(target.configPath), { recursive: true });
-
-  // Re-read the config right before write and compare against the
-  // snapshot we planned against. If the user's IDE wrote to the file
-  // between our `readJson` and now, bail out so we don't silently
-  // overwrite their change with stale data. Cheap + catches 95% of real
-  // races (Claude Desktop / Cursor / Codex all touch their config on
-  // quit / startup / settings-toggle).
-  if (existsSync(target.configPath)) {
-    let currentRaw: string;
-    try {
-      currentRaw = readFileSync(target.configPath, "utf8");
-    } catch (err) {
-      return {
-        target,
-        status: "skipped_race",
-        detail: `couldn't re-read ${target.configPath}: ${(err as Error).message}`,
-      };
-    }
-    if (initialRaw !== null && currentRaw !== initialRaw) {
-      return {
-        target,
-        status: "skipped_race",
-        detail: `${target.configPath} changed under us (likely your IDE wrote to it). Re-run install.`,
-      };
-    }
-  }
-
-  // Backup-name carries `<unix-ms>.<pid>.<rand8>` so concurrent
-  // `--client=` invocations within the same millisecond can't collide.
-  // `randomBytes` for non-predictable suffix; `O_EXCL` mode `0o600` on
-  // the backup so the sidecar (which may contain JSON an attacker could
-  // grep for tokens) isn't world-readable and can't be pre-planted via a
-  // symlink race.
-  if (existsSync(target.configPath)) {
-    const rand = randomBytes(4).toString("hex");
-    const backup = `${target.configPath}.bak.${Date.now()}.${process.pid}.${rand}`;
-    copyFileSync(target.configPath, backup);
-    // copyFileSync follows symlinks. We refused symlinks at the config
-    // path above, but a same-uid attacker COULD race-replace the file
-    // with a symlink between the lstatSync and this copyFileSync. The
-    // resulting backup would contain the symlink target's bytes — but
-    // the backup sidecar is chmod'd to 0600 below, so even on platforms
-    // where the source file is 0644-ish, the sidecar isn't readable
-    // outside the user's uid. Realistic threat: a malicious npm
-    // postinstall in another package trying to leak files via a sidecar
-    // it can read — defeated by the 0600. Acceptable for the documented
-    // threat model.
-    try {
-      chmodSync(backup, 0o600);
-    } catch {
-      // Backup permission tightening is best-effort; if chmod fails
-      // (Windows ACLs, exotic FS) the backup keeps default perms —
-      // strictly better for durability than no backup.
-    }
-  }
-
   const nextServers: Record<string, unknown> = { ...servers, [SERVER_KEY]: SERVER_ENTRY };
   if (isMigration || needsStaleCleanup) {
     delete nextServers[LEGACY_SERVER_KEY];
   }
   const updated = setAtPath(cfg, target.anchor, nextServers);
+  // 2-space indent keeps the file legible for the human who opens it later.
   const payload = JSON.stringify(updated, null, 2) + "\n";
 
-  // Write atomically via tmp + fsync + rename. Bare `writeFileSync`
-  // opens with O_TRUNC; a power loss or SIGKILL mid-write leaves a
-  // corrupted JSON config. POSIX `rename` is atomic on the same
-  // filesystem. Windows `rename` is "best-effort atomic" (still
-  // strictly better than truncate-and-write).
-  const tmp = `${target.configPath}.tmp.${Date.now()}.${process.pid}.${randomBytes(4).toString(
-    "hex",
-  )}`;
-  const fd = openSync(tmp, "wx", 0o600);
-  try {
-    // `writeFileSync(fd, ...)` loops internally until the full payload
-    // is written, defending against short writes on exotic FS where
-    // a single `writeSync` is allowed to return less than the buffer
-    // length.
-    writeFileSync(fd, payload);
-    fsyncSync(fd);
-  } catch (err) {
-    try {
-      closeSync(fd);
-    } catch {
-      // ignore
-    }
-    try {
-      unlinkSync(tmp);
-    } catch {
-      // ignore
-    }
-    throw err;
-  }
-  closeSync(fd);
-  renameSync(tmp, target.configPath);
+  // Re-checks the file against `initialRaw` (bails if the user's IDE wrote
+  // to it under us), backs it up (0600, `<unix-ms>.<pid>.<rand8>` so
+  // same-millisecond runs can't collide), and writes via tmp + fsync +
+  // rename so a crash can never leave a corrupted JSON config.
+  const written = safeWriteConfig(target.configPath, initialRaw, payload);
+  if (!written.ok) return { target, status: "skipped_race", detail: written.detail };
 
   return {
     target,
     status: isMigration || needsStaleCleanup ? "migrated" : "installed",
     detail: target.configPath,
   };
+}
+
+/**
+ * Codex: add/replace only our `[mcp_servers.sheepit]` table in
+ * ~/.codex/config.toml; every other byte (comments, other servers,
+ * profiles) is carried through verbatim. See `./lib/codex-toml.ts`.
+ */
+function planCodexInstall(
+  target: ClientTarget,
+  initialRaw: string | null,
+  opts: { force: boolean; dryRun: boolean },
+): InstallResult {
+  const plan = planCodexToml(initialRaw, SERVER_ENTRY, { force: opts.force });
+  if (plan.kind === "already_present") return { target, status: "already_present" };
+  if (plan.kind === "conflict") return { target, status: "skipped_exists", detail: plan.detail };
+  if (opts.dryRun) {
+    return {
+      target,
+      status: "would_install",
+      detail: `${target.configPath} (table: [${CODEX_TABLE}])`,
+    };
+  }
+  const written = safeWriteConfig(target.configPath, initialRaw, plan.next);
+  if (!written.ok) return { target, status: "skipped_race", detail: written.detail };
+  return { target, status: "installed", detail: target.configPath };
+}
+
+function isDetected(target: ClientTarget): boolean {
+  return target.detectPaths.some((p) => existsSync(p));
 }
 
 function reportResults(results: InstallResult[], dryRun: boolean): void {
@@ -410,9 +388,19 @@ function reportResults(results: InstallResult[], dryRun: boolean): void {
       case "skipped_no_target":
         stdout.write(`[${r.target.label}] - n/a             → ${r.detail}\n`);
         break;
+      case "skipped_not_detected":
+        stdout.write(`[${r.target.label}] - not detected    → ${r.detail}\n`);
+        break;
     }
   }
   stdout.write("\n");
+  if (results.length > 0 && results.every((r) => r.status === "skipped_not_detected")) {
+    stdout.write(
+      "Nothing configured — no clients detected.\n" +
+        "Name one to install anyway: --client=claude-code|claude-desktop|cursor|codex\n",
+    );
+    return;
+  }
   if (dryRun) {
     stdout.write("DRY RUN — no files modified. Re-run with --yes to apply.\n");
   } else {
@@ -448,7 +436,10 @@ function maybePrintStackBlock(skipDetect: boolean): void {
 function maybePrintLoginBanner(): void {
   const credentialsPath = join(homedir(), ".sheepit", "credentials.json");
   if (existsSync(credentialsPath)) return;
-  if (process.env["SHEEPIT_API_KEY"]) return;
+  // Both are required now — a key without SHEEPIT_API_URL is rejected at
+  // startup, so short-circuiting on the key alone made `install` silent about
+  // a state `serve` refuses to start in.
+  if (process.env["SHEEPIT_API_KEY"] && process.env["SHEEPIT_API_URL"]) return;
   // Skip ANSI escapes on non-TTY (piped logs / CI) and when NO_COLOR
   // is set (https://no-color.org).
   const useColor = Boolean(stdout.isTTY) && !process.env["NO_COLOR"];
@@ -458,8 +449,8 @@ function maybePrintLoginBanner(): void {
   stdout.write(
     `${yellow}⚠ No Sheepit credentials found.${reset}\n` +
       `  Expected one of:\n` +
-      `    • ${credentialsPath}  (run \`sheepit login\`)\n` +
-      `    • SHEEPIT_API_KEY env var\n` +
+      `    • ${credentialsPath}  (run \`sheepit login --source mcp\`)\n` +
+      `    • SHEEPIT_API_KEY env var (with SHEEPIT_API_URL — both are required)\n` +
       "  The MCP server will refuse to start until one is set.\n",
   );
 }
@@ -475,15 +466,18 @@ export function runInstall(rawArgs: string[]): void {
     stdout.write(
       [
         "USAGE",
-        "  sheepit-mcp install              Show what would change (dry run)",
+        "  sheepit-mcp install              Show what would change for detected clients (dry run)",
         "  sheepit-mcp install --yes        Apply changes",
         "  sheepit-mcp install --force      Overwrite existing sheepit entry",
-        "  sheepit-mcp install --client=claude-desktop|cursor|codex   Only this client",
+        "  sheepit-mcp install --client=claude-code|claude-desktop|cursor|codex   Only this client (even if not detected)",
         "  sheepit-mcp install --no-detect  Skip stack detection",
         "",
-        "Writes the @sheepit-ai/mcp server entry into your IDE's MCP config so",
-        "Claude / Cursor / Codex pick it up on next start. Backs up the",
-        "existing file to <path>.bak.<ts>.<pid>.<rand> (mode 0600) before any",
+        "Writes the @sheepit-ai/mcp server entry into the MCP config of each",
+        "client it detects (Claude Code / Claude Desktop / Cursor / Codex —",
+        "detected = its config directory exists) so it is picked up on next",
+        "start. Codex gets a [mcp_servers.sheepit] table in ~/.codex/config.toml;",
+        "the rest of that file is left untouched. Backs up the existing file to",
+        "<path>.bak.<ts>.<pid>.<rand> (mode 0600) before any",
         "change, writes atomically via tmp+rename, and refuses to follow",
         "symlinks at the config path. For safest results, quit your IDE",
         "before running with --yes.",
@@ -496,7 +490,7 @@ export function runInstall(rawArgs: string[]): void {
         "stack-tailored integration snippet (Next.js / React / Node server)",
         "so you have copy-paste-ready code for the SDK.",
         "",
-        "Run `sheepit login` first so the server has credentials when it boots.",
+        "Run `sheepit login --source mcp` first so the server has credentials when it boots.",
         "",
       ].join("\n"),
     );
@@ -509,7 +503,18 @@ export function runInstall(rawArgs: string[]): void {
     exit(1);
   }
 
-  const results = targets.map((t) => {
+  const results = targets.map((t): InstallResult => {
+    // Detection: with no `--client=`, only configure clients that are
+    // actually on this machine — creating ~/.cursor/mcp.json for someone
+    // who never installed Cursor is noise, not help. Naming the client
+    // explicitly is the override (e.g. before the client's first launch).
+    if (!only && !isDetected(t)) {
+      return {
+        target: t,
+        status: "skipped_not_detected",
+        detail: `no ${t.detectPaths.join(" or ")}; pass --client=${t.id} to install anyway`,
+      };
+    }
     try {
       return planInstall(t, { force, dryRun });
     } catch (err) {

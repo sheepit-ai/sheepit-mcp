@@ -10,21 +10,9 @@
 export {
   archiveCampaignSchema,
   campaignListQuerySchema,
-  completeCampaignSchema,
   createCampaignSchema,
-  launchCampaignSchema,
-  pauseCampaignSchema,
-  resumeCampaignSchema,
   updateCampaignSchema,
 } from "./campaign-schemas.js";
-
-// Destinations
-export {
-  createDestinationSchema,
-  destinationListQuerySchema,
-  testDestinationSchema,
-  updateDestinationSchema,
-} from "./destination-schemas.js";
 
 // User groups
 export { createUserGroupSchema, userGroupListQuerySchema } from "./user-group-schemas.js";
@@ -32,14 +20,26 @@ export { createUserGroupSchema, userGroupListQuerySchema } from "./user-group-sc
 // Flags
 export { createFlagSchema, updateFlagSchema, flagListQuerySchema } from "./flag-schemas.js";
 
+// Rules (one Rule → many flag values)
+export {
+  createProjectRuleSchema,
+  updateProjectRuleSchema,
+  ruleListQuerySchema,
+  ruleFlagValueSchema,
+  ruleFlagValueInputSchema,
+} from "./rule-schemas.js";
+
 // Experiments
 export {
   createExperimentSchema,
   updateExperimentSchema,
   experimentListQuerySchema,
+  bindExperimentFlagSchema,
+  updateExperimentFlagBodySchema,
 } from "./experiment-schemas.js";
 
 // Dashboards / widgets / insights
+export { compareCombinationError, numericPropertyCombinationError } from "./insights-query.js";
 export {
   createDashboardSchema,
   updateDashboardSchema,
@@ -51,6 +51,17 @@ export {
   dashboardMaterializeSchema,
   materializeWidgetSchema,
 } from "./dashboard-schemas.js";
+// The insights QUERY type, not just its schema: `summarizeInsightsResult` needs
+// the aggregation to know whether the result's values may be added at all.
+export type {
+  CompareResult,
+  ExperimentVariantDiagnostics,
+  InsightsQuery,
+  InsightsQueryResult,
+  NumericPropertyResult,
+  RatioResult,
+  TimeseriesQuery,
+} from "./insights-query.js";
 
 // Dashboard templates
 export { DASHBOARD_TEMPLATE_BLUEPRINTS, findTemplateBlueprint } from "./dashboard-templates.js";

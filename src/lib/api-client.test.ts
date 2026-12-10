@@ -4,7 +4,7 @@
  * The most important assertion here is the `content-type` discipline:
  * Fastify rejects empty-body requests with `content-type: application/json`
  * set (FST_ERR_CTP_EMPTY_JSON_BODY → 400). Pre-fix, every DELETE call from
- * the MCP (dashboard_delete, destination_delete, campaign_archive) hit
+ * the MCP (dashboard_delete, campaign_archive) hit
  * this bug in prod even though every unit test passed against a mocked
  * api-client. We mock fetch directly here so the regression is wire-true.
  */
@@ -69,6 +69,19 @@ describe("api-client request shape", () => {
     expect(req.body).toBeUndefined();
   });
 
+  it("POST sends extra headers (idempotency-key), but they never replace the credential", async () => {
+    const api = createApiClient(creds);
+    await api.post(
+      "/v1/projects/for-me",
+      { name: "x" },
+      { headers: { "idempotency-key": "k".repeat(32), authorization: "Bearer lp_sec_other" } },
+    );
+    const req = captured[0]!;
+    expect(req.headers["idempotency-key"]).toBe("k".repeat(32));
+    expect(req.headers.authorization).toBe(`Bearer ${creds.apiKey}`);
+    expect(req.headers["content-type"]).toBe("application/json");
+  });
+
   it("GET without body must NOT send content-type", async () => {
     globalThis.fetch = mockFetch(captured, {
       status: 200,
@@ -98,7 +111,7 @@ describe("api-client request shape", () => {
     // POSTs that take no body (e.g. some test endpoints) should also
     // skip content-type so the server's body parser doesn't 400.
     const api = createApiClient(creds);
-    await api.post("/v1/destinations/abc/test");
+    await api.post("/v1/campaigns/abc/archive");
     const req = captured[0]!;
     expect(req.method).toBe("POST");
     expect(req.headers["content-type"]).toBeUndefined();
@@ -167,9 +180,32 @@ describe("api-client request shape", () => {
     expect(caught!.status).toBe(400);
     expect(caught!.code).toBe("UNKNOWN");
   });
+  it("🔴 a 201 whose body is cut off mid-read is a named RESPONSE_INCOMPLETE ApiError, never a bare TypeError (MCPF F5)", async () => {
+    globalThis.fetch = vi.fn(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"data":{"project":'));
+          controller.error(new TypeError("terminated"));
+        },
+      });
+      return new Response(body, { status: 201 });
+    }) as unknown as typeof fetch;
+    const api = createApiClient(creds);
+    const caught = await api.post("/v1/projects/for-me", { name: "x" }).catch((e: unknown) => e);
+    expect(caught).toBeInstanceOf(ApiError);
+    expect(caught).toMatchObject({ status: 0, code: "RESPONSE_INCOMPLETE" });
+    // Status 0 is what every write tool reads as "no answer, outcome unknown" (flag_kill too).
+    expect((caught as ApiError).message).toContain("HTTP 201");
+  });
 });
 
 describe("recoveryHint (M5)", () => {
+  it("404 with no error code: says the ROUTE is missing (an older install), not the row", () => {
+    expect(recoveryHint(404, "UNKNOWN")).toMatch(/no such route/);
+    // A typed 404 (row not found) gets no hint: the message already says what is missing.
+    expect(recoveryHint(404, "NOT_FOUND")).toBe("");
+  });
+
   it("names sheepit login on 401", () => {
     expect(recoveryHint(401, "UNAUTHORIZED")).toMatch(/sheepit login/);
     expect(recoveryHint(401, "ANY")).toMatch(/SHEEPIT_API_KEY/);
@@ -183,8 +219,8 @@ describe("recoveryHint (M5)", () => {
     expect(recoveryHint(503, "SERVICE_UNAVAILABLE")).toMatch(/retry/i);
   });
 
-  it("points at destination_catalog for UNKNOWN_CONNECTOR (400)", () => {
-    expect(recoveryHint(400, "UNKNOWN_CONNECTOR")).toMatch(/destination_catalog/);
+  it("explains feature_removed (410) as Sheepit-never-sends", () => {
+    expect(recoveryHint(410, "feature_removed")).toMatch(/no longer sends/);
   });
 
   it("suggests backoff on 429", () => {
@@ -199,5 +235,70 @@ describe("recoveryHint (M5)", () => {
   it("returns empty string for 200 / 400 without recognized code", () => {
     expect(recoveryHint(200, "OK")).toBe("");
     expect(recoveryHint(400, "VALIDATION_ERROR")).toBe("");
+  });
+});
+
+describe("recoveryHint never routes a failure to feedback_submit", () => {
+  // When the API is down, feedback_submit posts to that same API and fails too; on a
+  // self-hosted install it also never reached the vendor. 0.6-A, 2026-10-19.
+  it.each([500, 502, 503, 504])("%i", (status) => {
+    expect(recoveryHint(status, "INTERNAL_ERROR")).not.toContain("feedback_submit");
+  });
+
+  describe("share_above older-API hint", () => {
+    const body = (metric_type: string) => ({
+      metrics: [{ event_name: "x", metric_type, is_primary: true }],
+    });
+    const run = async (
+      status: number,
+      code: string,
+      sent: unknown,
+      method: "post" | "patch" = "post",
+      path = "/v1/experiments",
+    ): Promise<ApiError> => {
+      globalThis.fetch = mockFetch([], {
+        status,
+        body: JSON.stringify({ error: { code, message: "Invalid body" } }),
+        headers: { "content-type": "application/json" },
+      });
+      try {
+        await createApiClient(creds)[method](path, sent);
+      } catch (e) {
+        return e as ApiError;
+      }
+      throw new Error("expected ApiError");
+    };
+    const hint = "This Sheepit API may not support metric_type share_above yet.";
+
+    it("flags a 400 VALIDATION_ERROR for a share_above metric, leaving the message untouched", async () => {
+      const e = await run(400, "VALIDATION_ERROR", body("share_above"));
+      expect(e.message).toBe("Invalid body");
+      expect(e.shareAboveRejected).toBe(true);
+      expect(recoveryHint(e.status, e.code, e.message, e.shareAboveRejected)).toContain(hint);
+      const p = await run(
+        400,
+        "VALIDATION_ERROR",
+        body("share_above"),
+        "patch",
+        "/v1/experiments/abc",
+      );
+      expect(p.shareAboveRejected).toBe(true);
+    });
+
+    it("does not flag other metric types, codes, statuses, methods or paths", async () => {
+      expect((await run(400, "VALIDATION_ERROR", body("conversion"))).shareAboveRejected).toBe(
+        false,
+      );
+      expect((await run(400, "INVALID_VARIANTS", body("share_above"))).shareAboveRejected).toBe(
+        false,
+      );
+      expect((await run(500, "VALIDATION_ERROR", body("share_above"))).shareAboveRejected).toBe(
+        false,
+      );
+      expect(
+        (await run(400, "VALIDATION_ERROR", body("share_above"), "post", "/v1/dashboards"))
+          .shareAboveRejected,
+      ).toBe(false);
+    });
   });
 });

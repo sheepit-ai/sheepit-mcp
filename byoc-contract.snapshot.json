@@ -1,0 +1,24 @@
+{
+  "BYOC_REQUIRED_ENV": [
+    "API_KEY_ENCRYPTION_KEY",
+    "INTERNAL_SERVICE_TOKEN",
+    "JWT_ACCESS_SECRET",
+    "MONITORING_SCRAPE_TOKEN",
+    "POSTGRES_APP_PASSWORD",
+    "POSTGRES_PASSWORD",
+    "SDK_DIRECTORY_HMAC_KEY",
+    "SHEEPIT_ASSIGNMENT_TOKEN_KEYRING",
+    "SHEEPIT_PUBLIC_URL",
+    "SHEEPIT_REGISTRY",
+    "SHEEPIT_VERSION"
+  ],
+  "BYOC_SERVICES": [
+    "postgres",
+    "redis",
+    "migrate",
+    "api",
+    "web",
+    "backup",
+    "proxy"
+  ]
+}

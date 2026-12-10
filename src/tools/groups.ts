@@ -27,12 +27,23 @@ import { createUserGroupSchema, userGroupListQuerySchema } from "../vendor/index
 const addMemberInputSchema = z
   .object({
     id: z.string().uuid().describe("Group UUID."),
-    user_id: z.string().uuid().optional(),
-    email: z.string().email().max(320).optional(),
+    user_id: z.string().uuid().optional().describe("UUID of a Sheepit DASHBOARD account."),
+    email: z.string().email().max(320).optional().describe("Email of a Sheepit dashboard account."),
+    identified_user_id: z
+      .string()
+      .min(1)
+      .max(256)
+      .optional()
+      .describe(
+        "The id the customer's own app passes to the SDK's identify(userId:). " +
+          "Use THIS to target real app users with a flag rule — user_id/email " +
+          "address a Sheepit dashboard account instead, which is a different population.",
+      ),
   })
-  .refine((v) => Boolean(v.user_id) !== Boolean(v.email), {
-    message: "Provide exactly one of user_id or email.",
-  });
+  .refine(
+    (v) => [v.user_id, v.email, v.identified_user_id].filter((x) => x !== undefined).length === 1,
+    { message: "Provide exactly one of user_id, email or identified_user_id." },
+  );
 import type { ApiClient } from "../lib/api-client.js";
 import { wrapUntrusted, sanitizeUntrustedFields } from "../lib/untrust.js";
 import { type Tool, defineTool } from "./define.js";
@@ -47,6 +58,7 @@ interface GroupRow {
   name: string;
   description: string | null;
   archived_at: string | null;
+  system_kind?: string | null;
   created_at: string;
   member_count?: number;
 }
@@ -61,7 +73,12 @@ interface SingleEnvelope {
 }
 
 interface MemberEnvelope {
-  data: { id: string; user_id: string; added_at: string };
+  data: {
+    id: string;
+    user_id: string | null;
+    identified_user_id?: string | null;
+    added_at: string;
+  };
 }
 
 const idParam = z.object({ id: z.string().uuid().describe("Group UUID.") });
@@ -75,6 +92,11 @@ export function buildGroupTools({ api }: GroupsToolDeps): Tool[] {
         "List user groups in the current project. Cursor-paginated, with",
         "optional free-text search across key and name. Use this BEFORE",
         "group_create to confirm the group doesn't already exist.",
+        "",
+        "System group: `employees` is managed by Sheepit. Its key cannot be",
+        "created (400 VALIDATION_ERROR), and the existing group cannot be edited,",
+        "archived or have members added or removed here (409 GROUP_SYSTEM_MANAGED).",
+        "Employees match only on verified calls. On an unverified call (for example a browser SDK without an identity token) the Employees group is empty, so a rule that excludes employees, or turns something off for them, still applies to them.",
       ].join(" "),
       inputSchema: userGroupListQuerySchema,
       async handler(input) {
@@ -116,6 +138,10 @@ export function buildGroupTools({ api }: GroupsToolDeps): Tool[] {
         "Example use cases: 'dogfooders' (early testers see new dashboards),",
         "'beta_users' (cohort of opted-in feature testers), 'internal'",
         "(team members + advisors), 'banned' (denylist for kill-switches).",
+        "",
+        "The key `employees` is reserved for the Sheepit-managed system group;",
+        "creating it is refused with 400 VALIDATION_ERROR.",
+        "Employees match only on verified calls. On an unverified call (for example a browser SDK without an identity token) the Employees group is empty, so a rule that excludes employees, or turns something off for them, still applies to them.",
       ].join(" "),
       inputSchema: createUserGroupSchema,
       async handler(input) {
@@ -144,26 +170,39 @@ export function buildGroupTools({ api }: GroupsToolDeps): Tool[] {
       name: "group_add_member",
       title: "Add a user to a group",
       description: [
-        "Add a user to a user group, by user UUID OR email. Provide",
-        "exactly ONE of `user_id` / `email` — the server resolves email",
-        "to user_id and 4xxs if no user has that email. Returns the",
-        "membership row id.",
+        "Add a user to a user group. Provide exactly ONE of",
+        "`identified_user_id` (the id the customer's app passes to the SDK's",
+        "identify() — use this for app users such as internal testers; it is",
+        "not checked against anything, so it can be added before the user has",
+        "ever opened the app), `user_id` (a Sheepit dashboard account UUID) or",
+        "`email` (a dashboard account email; the server 404s if no account has",
+        "it). Returns the membership row id. Requires the admin role.",
         "",
         "Idempotency: re-adding the same user returns 409 ALREADY_MEMBER.",
         "Adding to an archived group returns 409 GROUP_ARCHIVED.",
+        "Adding to the system group `employees` returns 409 GROUP_SYSTEM_MANAGED.",
       ].join(" "),
       inputSchema: addMemberInputSchema,
       async handler(input) {
+        // Forward every identity field: until 2026-10-09 `identified_user_id`
+        // was accepted here but dropped from the body, so the API saw neither
+        // field and answered 400 — no app user could be added from the IDE.
         const res = await api.post<MemberEnvelope>(`/v1/groups/${input.id}/members`, {
           user_id: input.user_id,
           email: input.email,
+          identified_user_id: input.identified_user_id,
         });
-        // Customer controls `input.email` (email of the user being
-        // added). Wrap before echoing into LLM-readable text so an
-        // attacker can't smuggle instructions via an email name. The
+        // Customer controls `input.email` and `input.identified_user_id`
+        // (free text from their app). Wrap before echoing into LLM-readable
+        // text so an attacker can't smuggle instructions through them. The
         // `input.id` + `res.data.id` are UUIDs (Zod-validated upstream)
         // and don't need wrapping.
-        const ref = input.email !== undefined ? wrapUntrusted(input.email) : input.user_id;
+        const ref =
+          input.email !== undefined
+            ? wrapUntrusted(input.email)
+            : input.identified_user_id !== undefined
+              ? wrapUntrusted(input.identified_user_id)
+              : input.user_id;
         return {
           content: [
             {
@@ -171,7 +210,10 @@ export function buildGroupTools({ api }: GroupsToolDeps): Tool[] {
               text: `Added ${ref} to group ${input.id} as membership ${res.data.id}.`,
             },
           ],
-          structuredContent: { membership: res.data },
+          // identified_user_id is free customer text (up to 256 chars, never resolved).
+          structuredContent: {
+            membership: sanitizeUntrustedFields(res.data, ["identified_user_id"]),
+          },
         };
       },
     }),
@@ -183,9 +225,17 @@ export function buildGroupTools({ api }: GroupsToolDeps): Tool[] {
         "Remove a user from a group by group id + user id. Returns 404",
         "if the user wasn't a member. Idempotent in spirit — caller can",
         "treat 404 here as 'already gone' rather than an error.",
+        "Removing from the system group `employees` returns 409 GROUP_SYSTEM_MANAGED.",
       ].join(" "),
       inputSchema: idParam.extend({
-        user_id: z.string().uuid().describe("UUID of the user to remove."),
+        user_id: z
+          .string()
+          .min(1)
+          .max(256)
+          .describe(
+            "Identifier of the member to remove — either a dashboard account UUID " +
+              "or the app's identify() string, whichever the membership was created with.",
+          ),
       }),
       async handler(input) {
         await api.delete(`/v1/groups/${input.id}/members/${input.user_id}`);

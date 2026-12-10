@@ -54,6 +54,13 @@ describe("truncateUntrusted", () => {
     expect(truncateUntrusted("a《b》c")).toBe(`a${REPL}b${REPL}c`);
     // Single guillemets U+2039 / U+203A
     expect(truncateUntrusted("a‹b›c")).toBe(`a${REPL}b${REPL}c`);
+    // Small less/greater-than U+FE64 / U+FE65: NFKC turns them into < and >, so a
+    // name could close the wrap and reopen it around injected text (2026-10-09).
+    expect(truncateUntrusted("a\uFE64b\uFE65c")).toBe(`a${REPL}b${REPL}c`);
+    // CJK angle brackets U+3008 / U+3009
+    expect(truncateUntrusted("a\u3008b\u3009c")).toBe(`a${REPL}b${REPL}c`);
+    // Not-less/greater-than U+226E / U+226F: NFD/NFKD decompose to < and >
+    expect(truncateUntrusted("a\u226Eb\u226Fc")).toBe(`a${REPL}b${REPL}c`);
   });
 
   it("SF-2: strips Unicode Tag block (U+E0000-U+E007F) ASCII-smuggling vector", () => {

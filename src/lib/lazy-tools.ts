@@ -1,7 +1,7 @@
 /**
  * On-demand tool loading (Tool-Search pattern) for the MCP server.
  *
- * The server registers 40 tools; by default `tools/list` returns all 40 schemas,
+ * The server registers ~40 tools; by default `tools/list` returns every schema,
  * which load into the customer's agent context every session — a permanent token
  * tax (see `Docs/Advisors/harness/tools-and-mcp.md`). When `SHEEPIT_MCP_LAZY_TOOLS`
  * is enabled, `tools/list` instead returns a small eager CORE set plus two
@@ -21,8 +21,8 @@
 /**
  * The eager core advertised in lazy mode — the tools a first session is most
  * likely to need before it knows what else exists: discovery/help, the event
- * catalog (needed to build any insight), the common campaign + insight reads,
- * a destination list, and feedback. Everything else is discoverable via
+ * catalog (needed to build any insight), the environment list, the common campaign + insight reads,
+ * and feedback. Everything else is discoverable via
  * `search_tools` + `load_tool`. Picked by reasoning about first-session needs;
  * revisit with `$mcp_tool_invoked` usage data before flipping the default.
  */
@@ -30,10 +30,11 @@ export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "sheepit_help",
   "sheepit_quickstart",
   "event_catalog_canonical",
+  // Insights read Production unless told otherwise; this is how a session learns the slugs.
+  "environment_list",
   "campaign_list",
   "campaign_create",
   "insights_query",
-  "destination_list",
   "feedback_submit",
 ]);
 

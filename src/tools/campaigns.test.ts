@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { buildCampaignTools } from "./campaigns.js";
 import type { ApiClient } from "../lib/api-client.js";
+import { offlineEnvironments } from "../lib/environments.test-support.js";
 
 /**
  * Tool-surface tests: every Campaign tool's input schema validates the
@@ -18,26 +19,21 @@ function makeApi(): ApiClient {
 }
 
 describe("Campaign tool registry", () => {
-  it("registers exactly the 11 documented tools", () => {
-    const tools = buildCampaignTools({ api: makeApi() });
+  it("registers exactly the 6 documented tools", () => {
+    const tools = buildCampaignTools({ environments: offlineEnvironments, api: makeApi() });
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
       "campaign_archive",
-      "campaign_complete",
       "campaign_create",
       "campaign_get",
-      "campaign_launch",
       "campaign_list",
-      "campaign_pause",
-      "campaign_preview",
       "campaign_results",
-      "campaign_resume",
       "campaign_update",
     ]);
   });
 
   it("every tool has a non-empty title + description (LLM-readable)", () => {
-    const tools = buildCampaignTools({ api: makeApi() });
+    const tools = buildCampaignTools({ environments: offlineEnvironments, api: makeApi() });
     for (const t of tools) {
       expect(t.title.length).toBeGreaterThan(0);
       expect(t.description.length).toBeGreaterThan(20);
@@ -47,66 +43,38 @@ describe("Campaign tool registry", () => {
 
 describe("campaign_create input validation", () => {
   it("accepts a minimal draft", () => {
-    const tools = buildCampaignTools({ api: makeApi() });
+    const tools = buildCampaignTools({ environments: offlineEnvironments, api: makeApi() });
     const tool = tools.find((t) => t.name === "campaign_create")!;
     const res = tool.inputSchema.safeParse({ key: "black_friday", name: "Black Friday" });
     expect(res.success).toBe(true);
   });
 
   it("rejects malformed key", () => {
-    const tools = buildCampaignTools({ api: makeApi() });
+    const tools = buildCampaignTools({ environments: offlineEnvironments, api: makeApi() });
     const tool = tools.find((t) => t.name === "campaign_create")!;
     const res = tool.inputSchema.safeParse({ key: "Black-Friday", name: "x" });
     expect(res.success).toBe(false);
   });
 });
 
-describe("campaign_launch requires preview_token + id", () => {
-  const tools = buildCampaignTools({ api: makeApi() });
-  const tool = tools.find((t) => t.name === "campaign_launch")!;
-
-  it("rejects missing preview_token", () => {
-    const res = tool.inputSchema.safeParse({ id: "00000000-0000-0000-0000-000000000001" });
-    expect(res.success).toBe(false);
-  });
-
-  it("rejects too-short preview_token (< 43 chars)", () => {
-    const res = tool.inputSchema.safeParse({
-      id: "00000000-0000-0000-0000-000000000001",
-      preview_token: "short",
-    });
-    expect(res.success).toBe(false);
-  });
-
-  it("accepts valid id + 43-char preview_token", () => {
-    const res = tool.inputSchema.safeParse({
-      id: "00000000-0000-0000-0000-000000000001",
-      preview_token: "x".repeat(43),
-    });
-    expect(res.success).toBe(true);
+describe("send tools are gone (Sheepit never sends)", () => {
+  it("registers no launch / preview / pause / resume / complete tool", () => {
+    const names = buildCampaignTools({ environments: offlineEnvironments, api: makeApi() }).map(
+      (t) => t.name,
+    );
+    for (const n of ["preview", "launch", "pause", "resume", "complete"]) {
+      expect(names).not.toContain(`campaign_${n}`);
+    }
   });
 });
 
 describe("campaign_list", () => {
   it("defaults limit to 20 + include_archived to false", () => {
-    const tools = buildCampaignTools({ api: makeApi() });
+    const tools = buildCampaignTools({ environments: offlineEnvironments, api: makeApi() });
     const tool = tools.find((t) => t.name === "campaign_list")!;
     const res = tool.inputSchema.parse({});
     expect((res as { limit: number }).limit).toBe(20);
     expect((res as { include_archived: boolean }).include_archived).toBe(false);
-  });
-});
-
-describe("campaign_pause / complete are .strict()", () => {
-  it("pause rejects unknown fields", () => {
-    const tools = buildCampaignTools({ api: makeApi() });
-    const tool = tools.find((t) => t.name === "campaign_pause")!;
-    const res = tool.inputSchema.safeParse({
-      id: "00000000-0000-0000-0000-000000000001",
-      reason: "manual",
-      bogus_field: "should reject",
-    });
-    expect(res.success).toBe(false);
   });
 });
 
@@ -131,7 +99,9 @@ describe("structuredContent sanitisation (MF-2)", () => {
         status: "draft",
       },
     });
-    const tool = buildCampaignTools({ api: a }).find((t) => t.name === "campaign_get")!;
+    const tool = buildCampaignTools({ environments: offlineEnvironments, api: a }).find(
+      (t) => t.name === "campaign_get",
+    )!;
     const res = await tool.handler({ id: "00000000-0000-0000-0000-000000000001" });
     const sc = res.structuredContent as { campaign: { name: string } };
     expect(sc.campaign.name).not.toContain("\n");
@@ -160,7 +130,9 @@ describe("structuredContent sanitisation (MF-2)", () => {
         ],
       },
     });
-    const tool = buildCampaignTools({ api: a }).find((t) => t.name === "campaign_get")!;
+    const tool = buildCampaignTools({ environments: offlineEnvironments, api: a }).find(
+      (t) => t.name === "campaign_get",
+    )!;
     const res = await tool.handler({ id: "00000000-0000-0000-0000-000000000001" });
     const sc = res.structuredContent as {
       campaign: {
@@ -191,7 +163,9 @@ describe("structuredContent sanitisation (MF-2)", () => {
         ],
       },
     });
-    const tool = buildCampaignTools({ api: a }).find((t) => t.name === "campaign_get")!;
+    const tool = buildCampaignTools({ environments: offlineEnvironments, api: a }).find(
+      (t) => t.name === "campaign_get",
+    )!;
     const res = await tool.handler({ id: "00000000-0000-0000-0000-000000000001" });
     const sc = res.structuredContent as {
       campaign: { audience: Array<{ field: string; values: unknown[] }> };
@@ -218,7 +192,9 @@ describe("structuredContent sanitisation (MF-2)", () => {
         },
       },
     });
-    const tool = buildCampaignTools({ api: a }).find((t) => t.name === "campaign_get")!;
+    const tool = buildCampaignTools({ environments: offlineEnvironments, api: a }).find(
+      (t) => t.name === "campaign_get",
+    )!;
     const res = await tool.handler({ id: "00000000-0000-0000-0000-000000000001" });
     const sc = res.structuredContent as {
       campaign: {
@@ -251,7 +227,9 @@ describe("structuredContent sanitisation (MF-2)", () => {
         ],
       },
     });
-    const tool = buildCampaignTools({ api: a }).find((t) => t.name === "campaign_get")!;
+    const tool = buildCampaignTools({ environments: offlineEnvironments, api: a }).find(
+      (t) => t.name === "campaign_get",
+    )!;
     const res = await tool.handler({ id: "00000000-0000-0000-0000-000000000001" });
     const sc = res.structuredContent as {
       campaign: { creative: Array<{ payload: Record<string, string> }> };
@@ -276,7 +254,9 @@ describe("structuredContent sanitisation (MF-2)", () => {
       ],
       pagination: { cursor: null, has_more: false },
     });
-    const tool = buildCampaignTools({ api: a }).find((t) => t.name === "campaign_list")!;
+    const tool = buildCampaignTools({ environments: offlineEnvironments, api: a }).find(
+      (t) => t.name === "campaign_list",
+    )!;
     const res = await tool.handler({});
     const sc = res.structuredContent as { campaigns: Array<{ name: string }> };
     expect(sc.campaigns[0]!.name).toBe("Clean");
@@ -287,8 +267,8 @@ describe("structuredContent sanitisation (MF-2)", () => {
 });
 
 describe("campaign_get + campaign_results are id-only", () => {
-  const tools = buildCampaignTools({ api: makeApi() });
-  for (const name of ["campaign_get", "campaign_results", "campaign_preview"]) {
+  const tools = buildCampaignTools({ environments: offlineEnvironments, api: makeApi() });
+  for (const name of ["campaign_get", "campaign_results"]) {
     it(`${name} requires only { id }`, () => {
       const tool = tools.find((t) => t.name === name)!;
       const res = tool.inputSchema.safeParse({ id: "00000000-0000-0000-0000-000000000001" });
