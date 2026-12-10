@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/api-client.js";
 import { createEnvironmentResolver } from "../lib/environments.js";
 import { DEV, PRD, directoryApi } from "../lib/environments.test-support.js";
@@ -454,6 +454,25 @@ describe("user_flags_explain", () => {
     const flags = (res.structuredContent as { evaluation: { devices: Array<{ flags: object }> } })
       .evaluation.devices[0]!.flags;
     expect(Object.keys(flags)).toHaveLength(2);
+  });
+
+  it("renders a value JSON.stringify cannot serialize instead of failing the call", async () => {
+    const stringify = vi.spyOn(JSON, "stringify").mockImplementationOnce(() => {
+      throw new RangeError("Maximum call stack size exceeded");
+    });
+    try {
+      const { call } = setup({
+        [`${PATH}/evaluation`]: evaluation({
+          devices: [device({ flags: { deep: flag({ value: [[["x"]]] }) } })],
+        }),
+        [`${PATH}/devices`]: devices(),
+      });
+      const res = await call({ identified_user_id: USER, environment: "prd" });
+      expect(res.isError).not.toBe(true);
+      expect(text(res)).toContain("(value too deeply nested to show)");
+    } finally {
+      stringify.mockRestore();
+    }
   });
 
   it("states truncation and unresolved devices plainly", async () => {

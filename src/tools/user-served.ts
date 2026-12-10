@@ -211,7 +211,15 @@ function reasonOf(f: ServedFlag): string {
 
 function valueText(f: ServedFlag): string {
   if (f.value === undefined) return "(no value in the response)";
-  return wrapUntrusted(JSON.stringify(f.value), 2000);
+  // A deeply nested value overflows JSON.stringify's recursion on Node 20's
+  // default stack (the published floor), which would fail the whole tool call.
+  let text: string;
+  try {
+    text = JSON.stringify(f.value);
+  } catch {
+    return "(value too deeply nested to show)";
+  }
+  return wrapUntrusted(text, 2000);
 }
 
 function flagLine(key: string, f: ServedFlag): string {
