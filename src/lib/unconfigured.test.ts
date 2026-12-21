@@ -11,13 +11,18 @@ const call = async (signals: () => never[] | string[]) => {
 };
 
 describe("sheepit_connect login recommendation", () => {
-  it("names only the browser login when nothing marks the environment as remote", async () => {
+  // #2432 review F2: an agent runs what it is handed, and an older CLI opens a page on the desktop
+  // of whatever runs a bare login, so the device form is printed and recommended everywhere.
+  it("prints and recommends the device login when nothing marks the environment as remote", async () => {
     const res = await call(() => []);
     expect(res.structuredContent).toMatchObject({
-      recommended_login_command: LOGIN_COMMAND,
+      recommended_login_command: DEVICE_LOGIN_COMMAND,
+      login_command: LOGIN_COMMAND,
       environment_signals: [],
     });
-    expect(JSON.stringify(res.content)).not.toContain("--device");
+    const text = (res.content as Array<{ text: string }>).map((c) => c.text).join("\n");
+    expect(text).toContain(`Log in: ${DEVICE_LOGIN_COMMAND}`);
+    expect(text).not.toContain(LOGIN_COMMAND);
   });
 
   it.each(["ci", "ssh", "container", "no_display", "sandbox"])(

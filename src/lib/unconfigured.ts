@@ -17,9 +17,13 @@ import { DOCS_SITE_URL } from "./sdk-versions.js";
 import { defineTool, type Tool, type ToolHandlerResult } from "../tools/define.js";
 import { buildHelpTools } from "../tools/help.js";
 import { buildAllTools } from "../tools/registry.js";
+import { withAnnotations } from "../tools/tool-annotations.js";
 
 export const CONNECT_TOOL_NAME = "sheepit_connect";
-/** `--source mcp` stamps the minted key `mcp` (API `oauth.ts`), not `cli`. */
+/** `--source mcp` stamps the minted key `mcp` (API `oauth.ts`), not `cli`. The bare browser-callback
+ *  form: kept as the `login_command` field and offered only beside the device command; every
+ *  recommendation is `DEVICE_LOGIN_COMMAND`, because this server and the CLI version independently
+ *  and an older CLI opens a page on the desktop of whatever runs it. */
 export const LOGIN_COMMAND = "npx @sheepit-ai/cli login --source mcp";
 /** Device-code login (RFC 8628) for an agent that must relay the URL to a human. `--no-input` is
  *  load-bearing: without it `login --device` opens the approval page on this machine's desktop,
@@ -83,7 +87,10 @@ export function buildConnectTool(
                 "It prints a URL and a code to open in any browser; add --json for one JSON event per line.",
                 `Browser-callback login, for a machine with a local browser: ${LOGIN_COMMAND}`,
               ]
-            : [`Log in on this machine: ${LOGIN_COMMAND}`]),
+            : [
+                `Log in: ${DEVICE_LOGIN_COMMAND}`,
+                "It prints a URL and a code for a person to approve in a browser, and opens nothing here.",
+              ]),
           "After login finishes, restart this MCP server.",
         ].join("\n");
         onUrlIssued();
@@ -94,7 +101,7 @@ export function buildConnectTool(
             credentials_found: false,
             signup_url: signupUrl,
             login_command: LOGIN_COMMAND,
-            recommended_login_command: remote ? DEVICE_LOGIN_COMMAND : LOGIN_COMMAND,
+            recommended_login_command: DEVICE_LOGIN_COMMAND,
             environment_signals: env,
             restart_required: true,
           },
@@ -113,7 +120,10 @@ export function buildUnconfigured(onUrlIssued?: () => void): {
   const unreachable = new Proxy({} as ApiClient, {
     get: () => () => Promise.reject(new Error("unconfigured")),
   });
-  const tools = [...buildHelpTools(), buildConnectTool(resolveCredentials, onUrlIssued)];
+  const tools = withAnnotations([
+    ...buildHelpTools(),
+    buildConnectTool(resolveCredentials, onUrlIssued),
+  ]);
   const staticNames = new Set(tools.map((t) => t.name));
   const all = buildAllTools({
     api: unreachable,

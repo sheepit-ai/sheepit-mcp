@@ -258,4 +258,13 @@ describe("group_remove_member", () => {
       "/v1/groups/00000000-0000-0000-0000-000000000001/members/00000000-0000-0000-0000-000000000002",
     );
   });
+  it("encodes the member segment so an identify() string cannot add path segments", async () => {
+    const api = makeApi();
+    api.delete.mockResolvedValue(undefined);
+    const tool = buildGroupTools({ api }).find((t) => t.name === "group_remove_member")!;
+    await tool.handler({ id: "00000000-0000-0000-0000-000000000001", user_id: "a b?x#y" });
+    expect(api.delete).toHaveBeenCalledWith(
+      "/v1/groups/00000000-0000-0000-0000-000000000001/members/a%20b%3Fx%23y",
+    );
+  });
 });

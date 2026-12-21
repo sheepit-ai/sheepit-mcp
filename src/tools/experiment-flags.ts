@@ -151,7 +151,7 @@ function deeperThan(v: unknown, limit: number): boolean {
  * `JSON.stringify` cannot serialise, is NOT shown at all: the text carries a placeholder and the value exists only in
  * structuredContent, where `contains_invisible_chars` flags it instead.
  */
-function valueText(value: unknown): string {
+export function valueText(value: unknown): string {
   if (deeperThan(value, MAX_TEXT_DEPTH)) return DEEP_PLACEHOLDER;
   let json: string;
   try {
@@ -198,7 +198,7 @@ const MAX_SCAN_NODES = 100_000;
  * past MAX_SCAN_DEPTH or larger than MAX_SCAN_NODES nodes cannot be fully checked, so it reports "too large or deep to
  * scan" (fail closed). The scan runs before, and independently of, the text channel's depth placeholder.
  */
-function invisibleKinds(v: unknown): Set<InvisibleKind> {
+export function invisibleKinds(v: unknown): Set<InvisibleKind> {
   const kinds = new Set<InvisibleKind>();
   const stack: Array<[unknown, number]> = [[v, 0]];
   let visited = 0;

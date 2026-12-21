@@ -27,13 +27,15 @@ async function stripDanglingMapFooter(): Promise<void> {
  * external and resolves at install time. The API-contract schemas the tools
  * use are vendored under `src/vendor/` and bundled as ordinary source.
  *
- * Single ESM entry, with the shebang preserved so the published bin
- * (`./dist/index.js`) is directly executable after `chmod +x`.
+ * Two ESM entries: `index` (the bin; shebang preserved, directly executable after `chmod +x`)
+ * and `registry` (the tool registry with no server, exposed as `@sheepit-ai/mcp/registry`).
  */
 export default defineConfig({
-  entry: { index: "src/index.ts" },
+  entry: { index: "src/index.ts", registry: "src/registry-entry.ts" },
   format: ["esm"],
-  dts: false,
+  // `index.js` runs the stdio server on import, so the two entries must not share a chunk.
+  splitting: false,
+  dts: { entry: { registry: "src/registry-entry.ts" } },
   clean: true,
   treeshake: true,
   // Audit E-009 mandated `sourcemap: "inline"` to stop shipping external

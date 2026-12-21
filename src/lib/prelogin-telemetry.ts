@@ -51,7 +51,8 @@ export type PreloginOutcome = (typeof PRELOGIN_OUTCOMES)[number];
  * for a 503/404 from the API); `device_result` = how the poll ended (`approved`, `denied`,
  * `expired`, `error`). `url_printed`, `browser_open` and `exchanged` carry over. Every step
  * carries `flow` (`device` or `pkce`). The web-side steps (`web_opened`, `consent_shown`, ...)
- * and `abandoned` are not emitted from here.
+ * are not emitted from here. `abandoned` = the poll ended on `expired_token` (B5: no scheduler needed
+ * to observe abandonment); the server writes `code_issued`, `approved`, `denied`, `exchanged`.
  */
 export const HANDOFF_EVENT = "$agent_handoff";
 export const HANDOFF_STEPS = [
@@ -61,6 +62,7 @@ export const HANDOFF_STEPS = [
   "exchanged",
   "device_code",
   "device_result",
+  "abandoned",
 ] as const;
 export const HANDOFF_OUTCOMES = [
   "ok",

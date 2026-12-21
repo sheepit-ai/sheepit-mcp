@@ -25,6 +25,8 @@
 import type { HELP_TOPICS, QUICKSTART_RECIPES } from "./help-content-en.js";
 
 import { KILL_SWITCH_HELP_ES } from "./help-kill-switch.js";
+import { SELF_HOST_SDK_PATHS } from "./help-self-host-sdk-paths.js";
+import { FEEDBACK_HELP_ES, IN_APP_FEEDBACK_HELP_ES } from "./help-feedback-content.js";
 import { TOOL_COUNT, BYOC_REQUIRED_ENV, BYOC_SERVICES } from "../generated/build-meta.js";
 import {
   SWIFT_SDK_VERSION,
@@ -63,14 +65,17 @@ ${TOOL_COUNT} herramientas registradas, entre ellas:
   - 12 herramientas de dashboard / widget / insights (list / get / create /
                          update / delete / template_list / template_get /
                          widget_create / widget_update / widget_delete /
-                         insights_query / dashboard_materialize)
+                         insights_query / dashboard_materialize); también store_connection_status (solo lectura)
 
 Los flujos comunes ya tienen recetas listas — llama a \`sheepit_quickstart\`
 con uno de:
   measure_a_campaign, create_dashboard, analyze_signups, ship_feedback.
 
 Para profundizar en un área específica, llama a \`sheepit_help\` con un tema:
-  campaigns, dashboards, insights, feedback, credentials.`,
+  campaigns, dashboards, insights, feedback, in_app_feedback, credentials.
+
+Integrar reportes de bugs con capturas en la app del cliente (agitar para reportar,
+un formulario de "enviar feedback") es \`in_app_feedback\`, no \`feedback_submit\`.`,
 
   campaigns: `# Campañas (medición, no envío)
 
@@ -355,61 +360,9 @@ completa. Cuando el corte de tu plan cae a mitad de semana, la ventana empieza
 en la SIGUIENTE semana completa — más corta que lo pedido, y \`completeDays\`
 dice cuánto — en lugar de dibujar una semana parcial como si fuera completa.`,
 
-  feedback: `# Captura de feedback (en la conversación)
+  feedback: FEEDBACK_HELP_ES,
 
-Cuando algo se sienta torpe, esté roto o sea sorprendente, llama a
-\`feedback_submit\`. **La barrera de fricción entre "esto es molesto" y
-"reporte enviado" es una sola llamada a una herramienta**, y el usuario no
-sale del chat.
-
-## Dónde queda
-
-Se guarda en el proyecto de la clave que usa este servidor MCP, en la
-instalación a la que apunta \`SHEEPIT_API_URL\`. En una instalación propia
-queda en la base de esa instalación: no se envía nada al proveedor.
-
-## Quién lo lee
-
-Cualquiera con sesión iniciada, o con una clave secret o dev, puede
-enviarlo. Leerlo es para los **admins del proyecto**, y para cualquier clave
-secret creada desde el dashboard, que lee como credencial de servicio sin rol
-(no se la des a una herramienta a la que no le mostrarías el feedback de tus
-colegas):
-
-  feedback_list   — lo más nuevo primero; filtra por \`status\` / \`type\`, paginado por cursor
-  feedback_get    — uno solo: mensaje completo, remitente, notas de los admins
-
-En el dashboard es la página Feedback en la versión hosted, y **Admin →
-Feedback** en una instalación propia. Una clave de \`sheepit login\` cuyo
-usuario no es admin del proyecto recibe 403 en \`feedback_list\` — es el
-control de acceso, no un error para reintentar. Las notas de los admins
-llevan el id de su autor; \`client_source\` es lo que dijo el cliente que lo
-envió.
-
-## Tres tipos de feedback
-
-  bug      — algo está roto (resultado incorrecto, error, crash)
-  feature  — una capacidad obviamente faltante ("ojalá pudiera…")
-  general  — cualquier otra cosa: roces de UX, vacíos en la documentación,
-             herramientas lentas, nombres confusos
-
-## Metadata estampada automáticamente
-
-La herramienta MCP estampa \`metadata.source = "mcp"\` más la versión del
-cliente + versión de Node + plataforma automáticamente — tú no las pasas.
-El usuario solo aporta la narrativa.
-
-## Cuándo deberías (tú, el LLM) llamarla proactivamente
-
-  • El usuario dijo algo como "esto es confuso" / "estaría bueno si…"
-    → pregunta "¿quieres que lo registre como feedback?" y luego llama
-    a feedback_submit si dice que sí.
-  • Una herramienta devolvió un error confuso → después de mostrárselo
-    al usuario, ofrece registrar feedback para que los admins del
-    proyecto vean el mensaje de error.
-  • Te topaste con un vacío obvio (un connector_id que el usuario quería
-    pero que aún no está en el catálogo) → regístralo como feature
-    request después de confirmar con el usuario.`,
+  in_app_feedback: IN_APP_FEEDBACK_HELP_ES,
 
   sdk_integration: `# Guía de integración del SDK
 
@@ -702,7 +655,7 @@ Un experimento solo decide el valor de un flag una vez que está vinculado a ese
 flag con \`experiment_flag_bind\` (un valor por variante); lee el resultado con
 \`experiment_results\`.
 
-Una métrica de experimento puede usar \`metric_type: 'share_above'\` con \`aggregation_field\` y un \`threshold\` numérico: la proporción de miembros de cada brazo cuya SUMA de la propiedad por ventana es estrictamente mayor que el umbral (ver \`experiment_create\`).
+Una métrica de experimento puede usar \`metric_type: 'share_above'\` con \`aggregation_field\` y un \`threshold\` numérico: la proporción de miembros de cada brazo cuya SUMA de la propiedad por ventana es estrictamente mayor que el umbral (ver \`experiment_create\`). Dimensiona un experimento con \`experiment_power\` (no escribe nada). Los campos de plan de \`experiment_create\` / \`experiment_update\` (solo en borrador) son \`analysis_method\` (\`sequential\`, el valor por defecto al crear, o \`fixed_horizon\`), \`target_end_date\`, \`target_n_per_arm\`, \`min_runtime_days\`, \`target_mde_relative\` y \`target_power\`. Una métrica primaria de percentil (p50, p75, p95, p99) necesita \`analysis_method: 'fixed_horizon'\` (si no, 422 \`percentile_primary_requires_fixed_horizon\`), y un experimento \`fixed_horizon\` necesita \`target_end_date\` y \`target_n_per_arm\` para iniciarse. Se opera con \`experiment_start\` / \`experiment_pause\` / \`experiment_resume\`. Se termina con \`experiment_end\` (\`ship\` de un brazo, \`rollback\` al control o \`stop\`); \`experiment_end_preview\` devuelve las consecuencias y un \`preview_hash\` sin cambiar nada, y \`experiment_end\` lee primero la vista previa y envía su hash (409 \`preview_stale\` si el estado cambió). \`experiment_guardrails_get\` / \`experiment_guardrails_set\` leen y modifican los guardrails de un experimento: un valor al menos tan estricto como el piso del proyecto se aplica; uno más laxo registra una solicitud de excepción y devuelve su \`request_id\` (se requiere \`reason\`). \`guardrail_policy_get\` lee el piso del proyecto y \`guardrail_exception_list\` la cola de solicitudes. No hay herramienta para aprobar, rechazar ni cambiar el piso; eso lo hace un administrador humano en la app web. Si la API rechaza un inicio o una reanudación con 403 \`guardian_hold\` / \`human_admin_required\` (un experimento pausado por una acción de guardrail, el guardián), la herramienta informa ese rechazo; las herramientas no tienen entrada de reconocimiento de guardrail. \`experiment_results\` informa \`readout_state\`, y todo \`provisional_verdict\` se marca como provisional (con \`readiness not met\` cuando \`readiness.preliminary\` es true).
 
 ## Reglas: una audiencia, muchos flags
 
@@ -858,8 +811,7 @@ exactamente como una API caída. Las rutas reales:
 El bundle también corre un **listener sólo para SDK**, activo por defecto,
 publicado en el puerto **8081** del host (\`SHEEPIT_SDK_PORT\`,
 \`[dirección:]puerto\`, sólo lado host — \`8081:8081\` está mal). Sirve
-únicamente las siete rutas que llaman los SDK de browser y mobile, en rutas
-\`/v1/...\` sin prefijo, y responde 404 a todo lo demás (dashboard, login,
+únicamente las rutas que llaman los SDK (la lista de más abajo), en rutas \`/v1/...\` sin prefijo, y responde 404 a todo lo demás (dashboard, login,
 \`/api/*\`, rutas de gestión). Los browsers y los teléfonos no llegan a una
 instalación privada, así que los SDK necesitan **un hostname público** que
 llegue a este puerto a través de un balanceador que termine TLS: sin caché,
@@ -879,7 +831,7 @@ la API y las entradas de \`X-Forwarded-For\` que llegaron al 8081, con las
 privadas enmascaradas. Activalo sólo mientras probás un front: la key es pública.
 \`sheepit doctor --url <URL del front> --publishable-key <lp_pub_…>\` (la CLI)
 corre todas las verificaciones a través del front, incluido un lote gzip que la
-API valida sin guardar, y sale con error si alguna falla.
+API valida sin guardar, y sale con error si alguna falla. \`SHEEPIT_SDK_CONFIG_STREAM=on\` (por defecto \`off\`) sirve además \`GET /v1/config/stream\` ahí, así los SDK nativos se enteran de un cambio de flag al instante y no en su próximo poll (300 s). Apagado, esa ruta da 404 y la config sigue siendo correcta, sólo que llega más tarde. Cada dispositivo mantiene entonces una conexión abierta: el front no debe bufferear respuestas y debe aguantar una conexión inactiva más de 20 s (la API manda un frame de keep-alive cada 20 s).${SELF_HOST_SDK_PATHS.es}
 
 \`SHEEPIT_SDK_FRONT\` indica qué hay delante del 8081, y eso decide en qué
 \`X-Forwarded-For\` confía el listener:
@@ -1402,12 +1354,12 @@ Si un solo mensaje de error domina, esa es la regresión.`,
 
 El servidor MCP lee \`~/.sheepit/credentials.json\`, que se llena con:
 
-  sheepit login
+  sheepit login --device --no-input
 
-Eso es un flujo PKCE-OAuth contra \`api.sheepit.ai\` — el mismo flujo que
-usan Vercel / Neon / Stripe / GitHub. El mismo archivo de credenciales
-alimenta al CLI Y al servidor MCP, así que un solo round-trip de OAuth
-autentica ambas superficies.
+Login OAuth con código de dispositivo contra \`api.sheepit.ai\`: imprime una URL y un
+código para que una persona apruebe en cualquier navegador, y no abre nada acá. El
+mismo archivo de credenciales alimenta al CLI Y al servidor MCP, así que un solo
+login autentica ambas superficies.
 
 ## Selección de perfil por llamada
 
@@ -1452,7 +1404,7 @@ guardado.
 Si las keys del usuario se filtran: un admin del proyecto la revoca en el dashboard
 (Settings → API Keys; ninguna API key puede revocar keys). Si es la única secret
 key del proyecto, crea primero una de reemplazo (la última no se puede revocar).
-Luego vuelve a ejecutar \`sheepit login\` para crear una nueva. El default de environment
+Luego vuelve a ejecutar \`sheepit login --device --no-input\` para crear una nueva. El default de environment
 guardado se conserva con el nuevo login.`,
 };
 

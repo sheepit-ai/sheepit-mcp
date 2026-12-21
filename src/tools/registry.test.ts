@@ -11,6 +11,8 @@ import { describe, it, expect, vi } from "vitest";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { buildAllTools } from "./registry.js";
 import { buildDiscoveryTools } from "./discovery.js";
+import { buildUnconfigured } from "../lib/unconfigured.js";
+import { CLASSIFIED_TOOL_NAMES } from "./tool-annotations.js";
 import { TOOL_COUNT } from "../generated/build-meta.js";
 import type { ApiClient } from "../lib/api-client.js";
 import { offlineEnvironments } from "../lib/environments.test-support.js";
@@ -64,6 +66,55 @@ describe("tools/list schemas", () => {
   it("has unique tool names", () => {
     const names = tools.map((t) => t.name);
     expect(new Set(names).size).toBe(names.length);
+  });
+
+  it("every tool has a title, explicit hints and a name of at most 64 chars (directory scan)", () => {
+    const bad = allSchemaTools.flatMap((t) => {
+      const a = t.annotations;
+      const why: string[] = [];
+      if (t.name.length > 64) why.push("name > 64 chars");
+      if (!t.title.trim() || !a?.title?.trim()) why.push("missing title");
+      if (typeof a?.readOnlyHint !== "boolean") why.push("readOnlyHint");
+      if (typeof a?.openWorldHint !== "boolean") why.push("openWorldHint");
+      // project_create deliberately omits destructiveHint (review S7, pinned in projects.test.ts).
+      if (typeof a?.destructiveHint !== "boolean" && t.name !== "project_create")
+        why.push("destructiveHint");
+      if (typeof a?.idempotentHint !== "boolean") why.push("idempotentHint");
+      if (a?.readOnlyHint === true && a.destructiveHint === true)
+        why.push("read-only but destructive");
+      return why.length ? [`${t.name}: ${why.join(", ")}`] : [];
+    });
+    expect(bad).toEqual([]);
+  });
+
+  it("the pre-login tools carry the same explicit hints", () => {
+    const pre = buildUnconfigured().tools;
+    expect(pre.map((t) => t.name)).toEqual(
+      expect.arrayContaining(["sheepit_help", "sheepit_quickstart", "sheepit_connect"]),
+    );
+    const bad = pre.filter((t) => {
+      const a = t.annotations;
+      return (
+        a?.readOnlyHint !== true ||
+        a.destructiveHint !== false ||
+        a.idempotentHint !== true ||
+        a.openWorldHint !== false ||
+        !a.title?.trim()
+      );
+    });
+    expect(bad.map((t) => t.name)).toEqual([]);
+  });
+
+  it("every name in the annotation table is a real tool", () => {
+    const real = new Set([...allSchemaTools, ...buildUnconfigured().tools].map((t) => t.name));
+    expect(CLASSIFIED_TOOL_NAMES.filter((n) => !real.has(n))).toEqual([]);
+  });
+
+  it("no tool whose name says it writes is advertised read-only", () => {
+    const writes =
+      /_(create|update|delete|archive|kill|revive|bind|unbind|submit|use|materialize|add_member|remove_member)$/;
+    const offenders = tools.filter((t) => writes.test(t.name) && t.annotations?.readOnlyHint);
+    expect(offenders.map((t) => t.name)).toEqual([]);
   });
 
   it("no tool emits a boolean exclusiveMinimum / exclusiveMaximum", () => {

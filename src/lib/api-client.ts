@@ -8,7 +8,9 @@
  */
 
 import type { ResolvedCredential } from "./credentials.js";
+import { describeCredentialOrigin } from "./credential-origin.js";
 import { VERSION } from "../generated/build-meta.js";
+import { assertApiUrl } from "./api-url-guard.js";
 
 /**
  * Join a request path onto the configured API base URL, PRESERVING any base
@@ -54,16 +56,22 @@ export function joinApiUrl(base: string, path: string): string {
   // does not ignore them the way `new URL(path, base)` did. A base of
   // `https://h/api?x` would otherwise fold the whole path into the query
   // string and every tool call would hit `/api` with a bogus query.
+  // 🔴 APIURL-NONASCII: every MCP request is built here, so the guard runs here, before parsing:
+  // non-ASCII (IDN-maps the host), a `%` in the authority (percent-decoded into another host), a
+  // backslash, and userinfo (which used to be stripped, sending the key to the host after the `@`)
+  // are refused. The message never echoes the base. The TRIMMED value is what is parsed.
+  const trimmed = base.trim();
+  assertApiUrl(trimmed, "Invalid API base URL: SHEEPIT_API_URL (or the profile's apiUrl)");
   let parsed: URL;
   try {
-    parsed = new URL(base);
+    parsed = new URL(trimmed);
   } catch {
     // `new URL` throws a bare "Invalid URL" that names nothing. The single most
     // likely operator typo — `localhost:18080` — does NOT land here at all: it
     // PARSES, reading `localhost:` as the scheme, and is caught by the protocol
     // check below. Same trap the CLI documents at commands/auth.ts:50-57.
     throw new Error(
-      `Invalid API base URL: ${redactUrl(base)}. Set SHEEPIT_API_URL to an absolute origin, ` +
+      "Invalid API base URL: it is not an absolute URL. Set SHEEPIT_API_URL to an absolute origin, " +
         `e.g. https://sheepit.acme.internal/api`,
     );
   }
@@ -76,7 +84,7 @@ export function joinApiUrl(base: string, path: string): string {
   // network error. The CLI rejects non-http(s) for the same reason.
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error(
-      `API base URL must be http:// or https://, got "${redactUrl(base)}". ` +
+      "API base URL must be http:// or https://. " +
         `A value like "localhost:18080" parses as the scheme "localhost:" — write ` +
         `https://localhost:18080 instead.`,
     );
@@ -129,25 +137,6 @@ export function joinApiUrl(base: string, path: string): string {
   return joined;
 }
 
-/**
- * `raw` with any userinfo removed, for an error message that reaches the model.
- * Falls back to a scheme-only shape when `raw` will not parse — the malformed
- * case still must not echo a password back to the caller.
- */
-function redactUrl(raw: string): string {
-  try {
-    const u = new URL(raw);
-    if (u.username || u.password) {
-      u.username = "";
-      u.password = "";
-      return `${u.toString()} (credentials redacted)`;
-    }
-    return raw;
-  } catch {
-    return raw.replace(/\/\/[^/@\s]*@/, "//<redacted>@");
-  }
-}
-
 /** The origin of `raw` for use in an error message, never its userinfo. */
 function safeOrigin(raw: string): string {
   try {
@@ -163,14 +152,19 @@ export class ApiError extends Error {
   readonly extra: Record<string, unknown>;
   /** True for a 400 VALIDATION_ERROR on a POST/PATCH under /v1/experiments whose body has a share_above metric. */
   readonly shareAboveRejected: boolean;
+  /** Facts this client knows about its own configuration (never server text, never a secret);
+   *  shown after the message, outside the untrusted-content markers. */
+  readonly context: string;
   constructor(
     status: number,
     code: string,
     message: string,
     extra: Record<string, unknown> = {},
     shareAboveRejected = false,
+    context = "",
   ) {
     super(message);
+    this.context = context;
     this.shareAboveRejected = shareAboveRejected;
     this.name = "ApiError";
     this.status = status;
@@ -208,7 +202,7 @@ export function recoveryHint(
     return "Hint: that environment is not in this API key's project. Call `environment_list` for the valid ones, then pass `environment` with a slug (e.g. `prd`) or one of their ids.";
   }
   if (status === 401) {
-    return "Hint: run `sheepit login` to re-authenticate, or set SHEEPIT_API_KEY.";
+    return "Hint: run `sheepit login --device --no-input` to re-authenticate, or set SHEEPIT_API_KEY.";
   }
   if (status === 403) {
     return "Hint: the current key lacks the role / scope this call needs — try a key with `admin` scope, or contact a project admin.";
@@ -238,6 +232,7 @@ export interface ApiClient {
   /** `opts.headers` adds request headers (e.g. `idempotency-key`); it cannot replace auth. */
   post<T>(path: string, body?: unknown, opts?: { headers?: Record<string, string> }): Promise<T>;
   patch<T>(path: string, body?: unknown): Promise<T>;
+  put<T>(path: string, body?: unknown): Promise<T>;
   delete(path: string): Promise<void>;
 }
 
@@ -253,6 +248,53 @@ function sendsShareAbove(method: string, path: string, body: unknown): boolean {
 }
 
 const UNSAFE_KEYS: readonly string[] = ["__proto__", "constructor", "prototype"];
+
+/**
+ * Turn an API reply (status + body text) into the tool-facing result: the parsed JSON on 2xx, an
+ * `ApiError` otherwise. Shared by the stdio client and the hosted transport's in-process adapter so
+ * a tool sees one error shape whichever way it reached the API. 204 is handled by the caller.
+ */
+export function interpretApiResponse<T>(
+  method: string,
+  path: string,
+  body: unknown,
+  status: number,
+  text: string,
+): T {
+  let parsed: unknown;
+  try {
+    parsed = text.length > 0 ? JSON.parse(text) : {};
+  } catch {
+    throw new ApiError(status, "INVALID_JSON", `API returned non-JSON: ${text.slice(0, 200)}`);
+  }
+
+  if (!(status >= 200 && status < 300)) {
+    const errBody = parsed as { error?: { code?: string; message?: string } } & Record<
+      string,
+      unknown
+    >;
+    const code = errBody.error?.code ?? "UNKNOWN";
+    const baseMsg = errBody.error?.message ?? `HTTP ${status}`;
+    const msg = baseMsg;
+    const shareAboveRejected =
+      sendsShareAbove(method, path, body) && status === 400 && code === "VALIDATION_ERROR";
+    // Null prototype + own keys only: a `__proto__` / `constructor` key in a hostile body must not reach the
+    // prototype chain. Domain errors keep their detail INSIDE `error` (`error.existing`, `error.flag_key`).
+    const extra: Record<string, unknown> = Object.create(null);
+    const copy = (from: object, skip: readonly string[]): void => {
+      for (const [k, v] of Object.entries(from)) {
+        if (!skip.includes(k) && !UNSAFE_KEYS.includes(k)) extra[k] = v;
+      }
+    };
+    copy(errBody, ["error"]);
+    if (errBody.error !== null && typeof errBody.error === "object") {
+      copy(errBody.error, ["code", "message"]);
+    }
+    throw new ApiError(status, code, msg, extra as Record<string, unknown>, shareAboveRejected);
+  }
+
+  return parsed as T;
+}
 
 export function createApiClient(creds: ResolvedCredential): ApiClient {
   // VERSION comes from `src/generated/build-meta.ts` (written by the
@@ -311,6 +353,11 @@ export function createApiClient(creds: ResolvedCredential): ApiClient {
         // and index.ts surfaces `err.message` verbatim to the model as tool
         // output, so on a hosted model it leaves the machine. Log the origin.
         `Network error reaching ${safeOrigin(creds.apiUrl)}: ${(err as Error).message}`,
+        {},
+        false,
+        // The profile, its file and the re-login command: a server started before a
+        // `sheepit login` keeps the profile it loaded, and the reader needs to see which.
+        describeCredentialOrigin(creds),
       );
     }
 
@@ -332,55 +379,14 @@ export function createApiClient(creds: ResolvedCredential): ApiClient {
         `The API's reply (HTTP ${resp.status}) was cut off before it was fully read.`,
       );
     }
-    let parsed: unknown;
-    try {
-      parsed = text.length > 0 ? JSON.parse(text) : {};
-    } catch {
-      throw new ApiError(
-        resp.status,
-        "INVALID_JSON",
-        `API returned non-JSON: ${text.slice(0, 200)}`,
-      );
-    }
-
-    if (!resp.ok) {
-      const errBody = parsed as { error?: { code?: string; message?: string } } & Record<
-        string,
-        unknown
-      >;
-      const code = errBody.error?.code ?? "UNKNOWN";
-      const baseMsg = errBody.error?.message ?? `HTTP ${resp.status}`;
-      const msg = baseMsg;
-      const shareAboveRejected =
-        sendsShareAbove(method, path, body) && resp.status === 400 && code === "VALIDATION_ERROR";
-      // Null prototype + own keys only: a `__proto__` / `constructor` key in a hostile body must not reach the
-      // prototype chain. Domain errors keep their detail INSIDE `error` (`error.existing`, `error.flag_key`).
-      const extra: Record<string, unknown> = Object.create(null);
-      const copy = (from: object, skip: readonly string[]): void => {
-        for (const [k, v] of Object.entries(from)) {
-          if (!skip.includes(k) && !UNSAFE_KEYS.includes(k)) extra[k] = v;
-        }
-      };
-      copy(errBody, ["error"]);
-      if (errBody.error !== null && typeof errBody.error === "object") {
-        copy(errBody.error, ["code", "message"]);
-      }
-      throw new ApiError(
-        resp.status,
-        code,
-        msg,
-        extra as Record<string, unknown>,
-        shareAboveRejected,
-      );
-    }
-
-    return parsed as T;
+    return interpretApiResponse<T>(method, path, body, resp.status, text);
   }
 
   return {
     get: (path, query) => request("GET", path, undefined, query),
     post: (path, body, opts) => request("POST", path, body, undefined, opts?.headers),
     patch: (path, body) => request("PATCH", path, body),
+    put: (path, body) => request("PUT", path, body),
     delete: (path) => request("DELETE", path).then(() => undefined),
   };
 }

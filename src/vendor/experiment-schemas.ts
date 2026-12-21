@@ -133,7 +133,35 @@ export const aggregationFieldSchema = z
 export const BUCKETING_UNITS = ["user", "device"] as const;
 const bucketingUnitSchema = z.enum(BUCKETING_UNITS);
 
+/**
+ * Plan / horizon fields on create and draft PATCH (shared `experimentPlanFieldsSchema`, `schemas/experiment-plan.ts`).
+ * Same accepted values as shared; the strict bounds (`> 0`, `< 1`) are `.refine`s here, because `.positive()` / `.gt()` /
+ * `.lt()` advertise a boolean `exclusiveMinimum` that drops the whole tool from some clients (`registry.test.ts`).
+ * `experiment-schemas.contract.test.ts` pins the key set and the boundary values against shared. `analysis_method`
+ * omitted on create is written `sequential` by the API.
+ */
+export const EXPERIMENT_ANALYSIS_METHODS = ["fixed_horizon", "sequential"] as const;
+export const experimentPlanFields = {
+  target_n_per_arm: z.number().int().min(1).max(1_000_000_000).optional(),
+  target_end_date: z.string().datetime({ offset: true }).optional(),
+  min_runtime_days: z.number().int().min(0).max(365).optional(),
+  target_mde_relative: z
+    .number()
+    .min(0)
+    .max(100)
+    .refine((v) => v > 0, { message: "Number must be greater than 0" })
+    .optional(),
+  target_power: z
+    .number()
+    .min(0)
+    .max(1)
+    .refine((v) => v > 0 && v < 1, { message: "Number must be greater than 0 and less than 1" })
+    .optional(),
+  analysis_method: z.enum(EXPERIMENT_ANALYSIS_METHODS).optional(),
+} as const;
+
 export const createExperimentSchema = z.object({
+  ...experimentPlanFields,
   key: z.string().regex(experimentKeyRegex, {
     message:
       "Key must start with a lowercase letter, be 2–128 chars, use only lowercase letters, numbers, underscores",
@@ -212,6 +240,7 @@ export const createExperimentSchema = z.object({
 });
 
 export const updateExperimentSchema = z.object({
+  ...experimentPlanFields,
   name: z.string().min(1).max(200).optional(),
   description: z.string().max(1000).optional(),
   hypothesis: z.string().max(2000).optional(),
@@ -315,5 +344,65 @@ export const updateExperimentFlagBodySchema = z
   .object({
     precedence: z.number().finite().int().min(0).max(9999).optional(),
     values: z.array(experimentFlagVariantValueSchema).min(1).max(50).optional(),
+  })
+  .strict();
+
+const powerEventRefSchema = z
+  .object({
+    event_name: z.string().min(1).max(200),
+    aggregation_field: aggregationFieldSchema.optional(),
+  })
+  .strict();
+const powerEventSchema = z.object({ event_name: z.string().min(1).max(200) });
+const powerAudienceConditionSchema = z
+  .object({
+    field: z.enum(EXPERIMENT_TARGETING_FIELDS),
+    op: z.enum(["eq", "neq", "in", "not_in"]),
+    values: z
+      .array(z.union([z.string().max(1024), z.number(), z.boolean()]))
+      .min(1)
+      .max(100),
+  })
+  .strict()
+  .refine((c) => !(c.op === "eq" || c.op === "neq") || c.values.length === 1, {
+    message: "eq / neq take exactly one value; use in / not_in for several",
+  });
+
+/**
+ * Body of `POST /v1/experiments/power` (shared `experimentPowerSchema`, `schemas/experiment-power.ts`). Every key is
+ * strict, as on the API. `mde_relative > 0` is a `.refine` here for the same `exclusiveMinimum` reason as the plan
+ * fields; `experiment-schemas.contract.test.ts` pins the key set and boundary values against shared.
+ */
+export const experimentPowerSchema = z
+  .object({
+    metric: z.discriminatedUnion("type", [
+      powerEventSchema.extend({ type: z.literal("conversion") }).strict(),
+      powerEventSchema.extend({ type: z.literal("count") }).strict(),
+      powerEventSchema
+        .extend({ type: z.literal("sum"), aggregation_field: aggregationFieldSchema })
+        .strict(),
+      z
+        .object({
+          type: z.literal("ratio"),
+          numerator: powerEventRefSchema,
+          denominator: powerEventRefSchema,
+        })
+        .strict(),
+    ]),
+    audience: z.array(powerAudienceConditionSchema).max(20).default([]),
+    lookback_days: z.number().int().min(7).max(56).default(28),
+    mde_relative: z
+      .number()
+      .min(0)
+      .max(10)
+      .refine((v) => v > 0, { message: "Number must be greater than 0" })
+      .optional(),
+    power: z.number().min(0.5).max(0.99).default(0.8),
+    alpha: z.number().min(0.001).max(0.2).default(0.05),
+    allocation_ratio: z.number().min(0.1).max(10).default(1),
+    traffic_pct: z.number().int().min(1).max(100).default(100),
+    weeks: z.number().int().min(1).max(12).default(8),
+    analysis_method: z.enum(["fixed", "sequential"]).default("sequential"),
+    arms: z.number().int().min(2).max(10).default(2),
   })
   .strict();

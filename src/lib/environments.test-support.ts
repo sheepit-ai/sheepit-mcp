@@ -13,6 +13,7 @@ const refusing: ApiClient = {
   get: () => Promise.reject(new ApiError(403, "FORBIDDEN", "Directory not readable in this test.")),
   post: () => Promise.reject(new Error("unused")),
   patch: () => Promise.reject(new Error("unused")),
+  put: () => Promise.reject(new Error("unused")),
   delete: () => Promise.reject(new Error("unused")),
 };
 

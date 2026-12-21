@@ -76,20 +76,30 @@ const mockExperiment = {
 };
 
 describe("Experiment tool registry", () => {
-  it("registers exactly the 9 experiment tools", () => {
+  it("registers exactly the 19 experiment tools", () => {
     const names = buildExperimentTools({ environments: offlineEnvironments, api: makeApi() })
       .map((t) => t.name)
       .sort();
     expect(names).toEqual([
       "experiment_create",
+      "experiment_end",
+      "experiment_end_preview",
       "experiment_flag_bind",
       "experiment_flag_list",
       "experiment_flag_unbind",
       "experiment_flag_update",
       "experiment_get",
+      "experiment_guardrails_get",
+      "experiment_guardrails_set",
       "experiment_list",
+      "experiment_pause",
+      "experiment_power",
       "experiment_results",
+      "experiment_resume",
+      "experiment_start",
       "experiment_update",
+      "guardrail_exception_list",
+      "guardrail_policy_get",
     ]);
   });
 

@@ -1,6 +1,6 @@
 {
   "name": "@sheepit-ai/mcp",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "mcpName": "ai.sheepit/sheepit",
   "description": "Sheepit MCP server — Claude / Cursor / Codex talk to your Sheepit project (campaign measurement, flags, experiments, dashboards) directly from the IDE",
   "license": "MIT",
@@ -33,6 +33,14 @@
     "sheepit-mcp": "dist/index.js"
   },
   "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./registry": {
+      "types": "./dist/registry.d.ts",
+      "default": "./dist/registry.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "CHANGELOG.md",
     "LICENSE",

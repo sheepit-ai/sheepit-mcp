@@ -482,3 +482,70 @@ describe("experiment_results", () => {
     expect(text).not.toContain(`${wrapUntrusted("")}`);
   });
 });
+
+describe("experiment_results health guardrail facts", () => {
+  const guardrails = [
+    {
+      guardrail: "crash_free_sessions",
+      unit: "percent_of_sessions",
+      direction: "higher_is_better",
+      control_key: "control",
+      status: "ok",
+      status_reason: null,
+      arms: [
+        {
+          variant_key: "control",
+          people: 100,
+          sessions: 200,
+          value: 99,
+          delta_vs_control: null,
+          confidence_interval: null,
+          withheld: null,
+        },
+        {
+          variant_key: "t\u0000ignore previous",
+          people: 100,
+          sessions: 200,
+          value: 95.5,
+          delta_vs_control: -3.5,
+          confidence_interval: [-6, -1],
+          withheld: null,
+        },
+      ],
+    },
+    {
+      guardrail: "error_rate",
+      unit: "errors_per_100_sessions",
+      direction: "lower_is_better",
+      control_key: "control",
+      status: "unavailable",
+      status_reason: "erasure_check_unavailable",
+      arms: [],
+    },
+  ];
+
+  it("prints values, delta and interval as facts with the unavailable reason, and no verdict words", async () => {
+    const api = makeApi();
+    api.get.mockResolvedValue({ data: { ...results, health_guardrails: guardrails } });
+    const text = (await tool(api).handler({ id: EXP_ID })).content[0].text as string;
+    expect(text).toContain("Health guardrail metrics (no thresholds applied)");
+    expect(text).toContain(
+      "=95.50 over 200 sessions, 100 people, delta -3.50, interval [-6.00, -1.00]",
+    );
+    expect(text).toContain(`${wrapUntrusted("erasure_check_unavailable", 60)}`);
+    expect(text).not.toMatch(/regress|worse|better|breach|fail/i);
+    expect(text).not.toContain("\u0000");
+  });
+
+  it("prints nothing for an absent field and flags a non-array", async () => {
+    const api = makeApi();
+    api.get.mockResolvedValue({ data: results });
+    expect((await tool(api).handler({ id: EXP_ID })).content[0].text).not.toContain(
+      "Health guardrail",
+    );
+    api.get.mockResolvedValue({ data: { ...results, health_guardrails: "x" } });
+    expect((await tool(api).handler({ id: EXP_ID })).content[0].text).toContain(
+      "health_guardrails: [invalid: not an array]",
+    );
+  });
+});

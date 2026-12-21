@@ -10,7 +10,6 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { zodToJsonSchema } from "zod-to-json-schema";
 import {
   resolveCredentials,
   type ResolvedCredential,
@@ -18,17 +17,12 @@ import {
   MissingCredentialsError,
   NoCredentialsError,
 } from "./lib/credentials.js";
-import { ApiError, createApiClient, recoveryHint } from "./lib/api-client.js";
-import { conflictExisting, safeErrorCode } from "./lib/conflict-existing.js";
+import { createApiClient } from "./lib/api-client.js";
+import { createCredentialsDriftCheck } from "./lib/credential-origin.js";
+import { invokeTool, listedTool } from "./lib/call-tool.js";
 import { createEnvironmentResolver } from "./lib/environments.js";
 import { VERSION } from "./generated/build-meta.js";
-import { wrapUntrusted } from "./lib/untrust.js";
-import {
-  classifyError,
-  toolResultErrorCode,
-  trackTelemetry,
-  type TrackEventInput,
-} from "./lib/track.js";
+import { trackTelemetry, type TrackEventInput } from "./lib/track.js";
 import { buildDiscoveryTools } from "./tools/discovery.js";
 import { buildAllTools } from "./tools/registry.js";
 import { lazyToolsEnabled, selectAdvertisedTools } from "./lib/lazy-tools.js";
@@ -58,6 +52,14 @@ const LAZY_TOOLS_INSTRUCTIONS =
  *  scheduler re-asserts this in its candidate query. */
 const DEAD_SESSION_MS = 60_000;
 
+/** Tools that never call the API: they keep answering after the credentials changed. */
+const STATIC_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "sheepit_help",
+  "sheepit_quickstart",
+  "search_tools",
+  "load_tool",
+]);
+
 /** Appended when the server runs in unconfigured mode (no credentials yet). */
 const UNCONFIGURED_INSTRUCTIONS =
   "\n\nThis session has no Sheepit credentials yet, so only sheepit_help, sheepit_quickstart " +
@@ -81,6 +83,9 @@ export async function runServer(opts: { transport?: Transport } = {}): Promise<v
   }
 
   const api = creds ? createApiClient(creds) : null;
+  /** Credentials are read once, here. A later `sheepit login` / `sheepit use` that changes the
+   *  active profile makes every tool call answer "restart" instead of acting as the old one. */
+  const credentialsDrift = creds ? createCredentialsDriftCheck(creds) : null;
   /** No-op without credentials: ingest needs a key. Never throws, never blocks. */
   const track = (input: TrackEventInput): Promise<void> =>
     api ? trackTelemetry(api, input) : Promise.resolve();
@@ -216,16 +221,7 @@ export async function runServer(opts: { transport?: Transport } = {}): Promise<v
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     toolsListedCount += 1;
-    const advertised = advertisedTools().map((t) => ({
-      name: t.name,
-      title: t.title,
-      ...(t.annotations ? { annotations: t.annotations } : {}),
-      description: t.description,
-      inputSchema: zodToJsonSchema(t.inputSchema, { target: "openApi3" }) as Record<
-        string,
-        unknown
-      >,
-    }));
+    const advertised = advertisedTools().map(listedTool);
     void track({
       event: "$mcp_tools_listed",
       properties: {
@@ -280,71 +276,16 @@ export async function runServer(opts: { transport?: Transport } = {}): Promise<v
         isError: true,
       } as never;
     }
-    const parsed = tool.inputSchema.safeParse(req.params.arguments ?? {});
-    if (!parsed.success) {
-      emit(false, "invalid_arguments");
-      // Zod issue messages can echo received literal values verbatim
-      // (`Expected string, received "..."`). Wrap with sentinel
-      // markers so a hostile input arg containing prompt-injection
-      // text cannot escape into the host context.
-      const msg = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
-      return {
-        content: [{ type: "text", text: `Invalid arguments: ${wrapUntrusted(msg, 1000)}` }],
-        isError: true,
-      } as never;
+    const drift = STATIC_TOOL_NAMES.has(toolName) ? null : await credentialsDrift?.();
+    if (drift) {
+      emit(false, "credentials_changed");
+      return { content: [{ type: "text", text: drift }], isError: true } as never;
     }
-    try {
-      const result = await tool.handler(parsed.data);
-      const errorCode = toolResultErrorCode(result);
-      emit(errorCode === undefined, errorCode);
-      // The SDK's stricter ServerResult union includes optional `task`
-      // shapes we don't emit in v1; our `{content, structuredContent,
-      // isError}` shape is wire-compatible with the basic CallToolResult.
-      return withNotice(result) as never;
-    } catch (err) {
-      emit(false, classifyError(err));
-      // API + Zod error messages routinely echo customer-controlled input
-      // (duplicate-key responses, validation failures). Treat them as
-      // untrusted at the boundary.
-      if (err instanceof ApiError) {
-        // Append a recovery hint per HTTP status + code so the LLM has a
-        // next-action to suggest instead of merely re-narrating the
-        // failure. Bare 4xx with no hint still works.
-        const hint = recoveryHint(err.status, err.code, err.message, err.shareAboveRejected);
-        const conflict = conflictExisting(err.status, err.extra);
-        return {
-          content: [
-            {
-              type: "text",
-              text:
-                `Sheepit API error (${err.status} ${safeErrorCode(err.code)}): ` +
-                wrapUntrusted(err.message, 1000) +
-                (conflict ? `\n\n${conflict.text}` : "") +
-                (hint ? `\n\n${hint}` : ""),
-            },
-          ],
-          ...(conflict
-            ? {
-                structuredContent: {
-                  error: {
-                    status: err.status,
-                    code: safeErrorCode(err.code),
-                    existing: conflict.existing,
-                    truncated: conflict.truncated,
-                  },
-                },
-              }
-            : {}),
-          isError: true,
-        } as never;
-      }
-      return {
-        content: [
-          { type: "text", text: `Tool failure: ${wrapUntrusted((err as Error).message, 1000)}` },
-        ],
-        isError: true,
-      } as never;
-    }
+    const { result, errorCode } = await invokeTool(tool, req.params.arguments);
+    emit(errorCode === undefined, errorCode);
+    // The SDK's stricter ServerResult union includes optional `task` shapes we don't emit in v1;
+    // our `{content, structuredContent, isError}` shape is wire-compatible with CallToolResult.
+    return withNotice(result) as never;
   });
 
   /**

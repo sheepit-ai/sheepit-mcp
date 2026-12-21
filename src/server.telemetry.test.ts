@@ -185,6 +185,21 @@ describe("MF-2: an MCP-only user is told, through the agent, before the first ev
     expect(second.content.map((c) => c.text)).not.toContain(PRELOGIN_AGENT_NOTICE);
   });
 
+  it("an error result also carries it when it is the first result, and uses the one-time relay (kept on purpose: the disclosure must not depend on the first call succeeding)", async () => {
+    const client = await connect("cursor");
+    const err = (await client.callTool({
+      name: "sheepit_connect",
+      arguments: { bogus: 1 },
+    })) as { isError?: boolean; content: { text: string }[] };
+    expect(err.isError).toBe(true);
+    expect(err.content[0]!.text).toContain("Invalid arguments");
+    expect(err.content.at(-1)!.text).toBe(PRELOGIN_AGENT_NOTICE);
+    const next = (await client.callTool({ name: "sheepit_connect", arguments: {} })) as {
+      content: { text: string }[];
+    };
+    expect(next.content.map((c) => c.text)).not.toContain(PRELOGIN_AGENT_NOTICE);
+  });
+
   it("a credentialed tool's NOT_CONFIGURED result carries it when it comes first (review F5)", async () => {
     const client = await connect("cursor");
     const res = (await client.callTool({ name: "flag_list", arguments: {} })) as {

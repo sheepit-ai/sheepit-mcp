@@ -23,6 +23,7 @@ import { chmod, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "n
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { assertApiUrl } from "./api-url-guard.js";
 
 export interface ResolvedCredential {
   apiKey: string;
@@ -47,14 +48,14 @@ export interface ResolvedCredential {
  * here by hand, in the same PR. `environment` is `unknown` on purpose: a bad stored value must
  * stay a NAMED problem (see `readStickyEnvironment`), not make the whole profile unreadable.
  */
-const profileSchema = z.object({
+export const profileSchema = z.object({
   apiKey: z.string(),
   apiUrl: z.string(),
   projectSlug: z.string().optional().catch(undefined),
   environment: z.unknown().optional(),
 });
 
-const credentialsFileSchema = z.object({
+export const credentialsFileSchema = z.object({
   current: z.string().optional(),
   profiles: z.record(z.unknown()),
 });
@@ -62,7 +63,7 @@ const credentialsFileSchema = z.object({
 /** The API's slug rule (`environmentSlugSchema` in @goatech/shared); same copy as lib/environments.ts. */
 const ENVIRONMENT_SLUG_RE = /^[a-z][a-z0-9-]{1,31}$/;
 
-function credentialsPath(): string {
+export function credentialsPath(): string {
   return join(homedir(), ".sheepit", "credentials.json");
 }
 
@@ -103,34 +104,27 @@ const MISSING_API_URL_MESSAGE =
 /**
  * Validate an operator-supplied API URL before an `lp_` key is sent to it.
  * Mirrors `requireValidApiUrl` in packages/cli/src/lib/profiles.ts — see the
- * note there on why this package cannot share it. Userinfo is a hard error:
- * `https://sheepit.acme.internal@evil.example/api` parses with host
- * `evil.example`, and nothing is watching this path to read a warning.
+ * note there on why this package cannot share it. Userinfo is refused by
+ * `assertApiUrl`: `https://sheepit.acme.internal@evil.example/api` parses with
+ * host `evil.example`, and nothing is watching this path to read a warning.
  */
 function requireValidApiUrl(raw: string | undefined): string {
   const value = raw?.trim();
   // Whitespace-only or zero-width is UNSET. `.trim()` misses U+200B, so the URL
   // parse is what closes it — and it must name the variable, not `Invalid URL`.
   if (!value) throw new MissingCredentialsError(MISSING_API_URL_MESSAGE);
+  assertApiUrl(value, "SHEEPIT_API_URL", { make: (m) => new MissingCredentialsError(m) });
   let parsed: URL;
   try {
     parsed = new URL(value);
   } catch {
     throw new MissingCredentialsError(
-      `SHEEPIT_API_URL is not a valid absolute URL: ${JSON.stringify(value)}.\n` +
+      "SHEEPIT_API_URL is not a valid absolute URL.\n" +
         "Expected https://api.sheepit.ai (Sheepit Cloud) or https://<your-install>/api.",
     );
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new MissingCredentialsError(
-      `SHEEPIT_API_URL must start with http:// or https://, got ${JSON.stringify(value)}.`,
-    );
-  }
-  if (parsed.username || parsed.password) {
-    throw new MissingCredentialsError(
-      `SHEEPIT_API_URL contains credentials (user:pass@), which makes the real host ` +
-        `"${parsed.host}" easy to miss. Remove them and point the variable at the origin.`,
-    );
+    throw new MissingCredentialsError("SHEEPIT_API_URL must start with http:// or https://.");
   }
   // An `lp_sec_` key is a bearer token replayed on every request; over http://
   // it is cleartext on the wire. `resolveLoginTargets` warns about exactly this
@@ -157,7 +151,7 @@ function noCredentials(message: string): MissingCredentialsError {
   if (process.env["SHEEPIT_API_URL"]?.trim()) {
     return new MissingCredentialsError(
       "SHEEPIT_API_URL is set but SHEEPIT_API_KEY is not. Set both, or unset SHEEPIT_API_URL " +
-        "and run `sheepit login`.",
+        "and run `sheepit login --device --no-input`.",
     );
   }
   return new NoCredentialsError(message);
@@ -200,7 +194,7 @@ export async function resolveCredentials(): Promise<ResolvedCredential> {
       // An explicitly requested profile that cannot exist is misconfiguration, not "not logged in".
       if (wanted) {
         throw new MissingCredentialsError(
-          `Profile "${wanted}" requested via SHEEPIT_PROFILE, but there is no credentials file at ${path}. Run \`sheepit login\`.`,
+          `Profile "${wanted}" requested via SHEEPIT_PROFILE, but there is no credentials file at ${path}. Run \`sheepit login --device --no-input\`.`,
         );
       }
       throw noCredentials(
@@ -211,7 +205,9 @@ export async function resolveCredentials(): Promise<ResolvedCredential> {
   }
 
   const unparseable = () =>
-    new MissingCredentialsError(`Couldn't parse ${path}. Re-run \`sheepit login\` to recreate it.`);
+    new MissingCredentialsError(
+      `Couldn't parse ${path}. Re-run \`sheepit login --device --no-input\` to recreate it.`,
+    );
   let json: unknown;
   try {
     json = JSON.parse(raw);
@@ -225,17 +221,19 @@ export async function resolveCredentials(): Promise<ResolvedCredential> {
   const requested = process.env["SHEEPIT_PROFILE"]?.trim() || creds.current || "";
   if (!Object.hasOwn(creds.profiles, requested)) {
     if (requested === "" && Object.keys(creds.profiles).length === 0) {
-      throw noCredentials(`No profile is selected in ${path}. Run \`sheepit login\` to add one.`);
+      throw noCredentials(
+        `No profile is selected in ${path}. Run \`sheepit login --device --no-input\` to add one.`,
+      );
     }
     const available = Object.keys(creds.profiles).join(", ") || "(none)";
     throw new MissingCredentialsError(
-      `Profile "${requested}" not found in ${path}. Available: ${available}. Run \`sheepit login\` to add a profile.`,
+      `Profile "${requested}" not found in ${path}. Available: ${available}. Run \`sheepit login --device --no-input\` to add a profile.`,
     );
   }
   const parsed = profileSchema.safeParse(creds.profiles[requested]);
   if (!parsed.success) {
     throw new MissingCredentialsError(
-      `Profile "${requested}" in ${path} is incomplete (it needs apiKey and apiUrl). Run \`sheepit login\` to recreate it.`,
+      `Profile "${requested}" in ${path} is incomplete (it needs apiKey and apiUrl). Run \`sheepit login --device --no-input\` to recreate it.`,
     );
   }
   const profile = parsed.data;
@@ -357,13 +355,13 @@ export async function writeStickyEnvironment(
       json = JSON.parse(raw);
     } catch {
       throw new MissingCredentialsError(
-        `Couldn't read ${path}. Re-run \`sheepit login\` to recreate it.`,
+        `Couldn't read ${path}. Re-run \`sheepit login --device --no-input\` to recreate it.`,
       );
     }
     const doc = looseFileSchema.safeParse(json);
     if (!doc.success || !Object.hasOwn(doc.data.profiles, profileName)) {
       throw new MissingCredentialsError(
-        `Profile "${profileName}" not found in ${path}. Run \`sheepit login\`.`,
+        `Profile "${profileName}" not found in ${path}. Run \`sheepit login --device --no-input\`.`,
       );
     }
     const profile = doc.data.profiles[profileName] as Record<string, unknown>;

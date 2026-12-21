@@ -36,6 +36,7 @@ export {
   experimentListQuerySchema,
   bindExperimentFlagSchema,
   updateExperimentFlagBodySchema,
+  experimentPowerSchema,
 } from "./experiment-schemas.js";
 
 // Dashboards / widgets / insights
@@ -66,3 +67,11 @@ export type {
 // Dashboard templates
 export { DASHBOARD_TEMPLATE_BLUEPRINTS, findTemplateBlueprint } from "./dashboard-templates.js";
 export type { DashboardTemplateBlueprint, DashboardTemplateWidget } from "./dashboard-templates.js";
+
+// Experiment end + guardrails (EX-24)
+export { experimentEndInputSchema } from "./experiment-end-schemas.js";
+export {
+  experimentGuardrailsSetInputSchema,
+  guardrailPolicyGetInputSchema,
+  guardrailExceptionListInputSchema,
+} from "./guardrail-schemas.js";

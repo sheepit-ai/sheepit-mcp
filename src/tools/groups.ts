@@ -238,7 +238,7 @@ export function buildGroupTools({ api }: GroupsToolDeps): Tool[] {
           ),
       }),
       async handler(input) {
-        await api.delete(`/v1/groups/${input.id}/members/${input.user_id}`);
+        await api.delete(`/v1/groups/${input.id}/members/${encodeURIComponent(input.user_id)}`);
         return {
           content: [
             {

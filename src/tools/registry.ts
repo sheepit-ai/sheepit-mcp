@@ -6,6 +6,7 @@
 import type { ApiClient } from "../lib/api-client.js";
 import type { EnvironmentResolver } from "../lib/environments.js";
 import type { Tool } from "./define.js";
+import { withAnnotations } from "./tool-annotations.js";
 import { buildCampaignTools } from "./campaigns.js";
 import { buildDashboardTools } from "./dashboards.js";
 import { buildEnvironmentTools } from "./environments.js";
@@ -19,6 +20,7 @@ import { buildUserServedTools } from "./user-served.js";
 import { buildRuleTools } from "./rules.js";
 import { buildExperimentTools } from "./experiments.js";
 import { buildProjectTools } from "./projects.js";
+import { buildStoreTools } from "./store.js";
 
 export function buildAllTools(deps: {
   api: ApiClient;
@@ -27,7 +29,7 @@ export function buildAllTools(deps: {
   mcpVersion: string;
 }): Tool[] {
   const { api, environments } = deps;
-  return [
+  return withAnnotations([
     ...buildHelpTools(),
     ...buildEnvironmentTools({ environments, profileName: deps.profileName }),
     ...buildProjectTools({ api }),
@@ -40,6 +42,7 @@ export function buildAllTools(deps: {
     ...buildUserServedTools({ api, environments }),
     ...buildRuleTools({ api, environments }),
     ...buildExperimentTools({ api, environments }),
+    ...buildStoreTools({ api }),
     ...buildFeedbackTools({ api, mcpVersion: deps.mcpVersion }),
-  ];
+  ]);
 }

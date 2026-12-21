@@ -58,7 +58,8 @@ export function buildHelpTools(): Tool[] {
         "equivalents — '¿qué es sheepit?' / '¿qué puedo hacer?' / '¿qué",
         "herramientas tiene sheepit?'). Call WITH a topic when the user asks about",
         "a specific area (campaigns, dashboards, insights, feedback,",
-        "credentials). Pass `language: 'es'` when the user is writing in Spanish",
+        "in_app_feedback, credentials). Use `in_app_feedback` when the user is",
+        "building bug reports or screenshots into their own app. Pass `language: 'es'` when the user is writing in Spanish",
         "so the returned content matches their language.",
       ].join(" "),
       inputSchema: z.object({

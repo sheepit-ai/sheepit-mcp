@@ -68,8 +68,9 @@ describe("api-client base path", () => {
     expect(buildUrl("/v1/flags", "https://h/api#frag")).toBe("https://h/api/v1/flags");
   });
 
-  it("drops userinfo off the base, as the CLI does", () => {
-    expect(buildUrl("/v1/flags", "https://user:pass@h/api")).toBe("https://h/api/v1/flags");
+  // APIURL-NONASCII: stripping it sent the key to the host after the `@`; it is refused now.
+  it("refuses userinfo on the base instead of stripping it", () => {
+    expect(() => buildUrl("/v1/flags", "https://user:pass@h/api")).toThrow(/contains credentials/);
   });
 
   it("throws on an absolute URL passed as a path rather than mis-routing it", () => {

@@ -16,7 +16,7 @@ set or the working directory's \`sheepit.config.json\` names an \`apiUrl\` (an u
 config counts), and this MCP server also sends nothing once it has a key or saved
 profile. A saved profile does not aim \`sheepit login\`: without \`--host\` (or the
 variable or config above) it targets Sheepit Cloud, so log in with
-\`sheepit login --host <your install>\`. Usage events go to your install. An MCP server
+\`sheepit login --host <your install> --device --no-input\`. Usage events go to your install. An MCP server
 with no key or profile yet cannot know your install, and an IDE often starts it outside
 the project: set \`SHEEPIT_API_URL\` or \`SHEEPIT_TELEMETRY=0\` in the MCP host's
 environment.
@@ -31,7 +31,7 @@ es silenciosa en una instalación self-hosted: no va nada a sheepit.ai cuando
 tiene un \`apiUrl\` (un config ilegible cuenta), y este servidor MCP tampoco envía nada
 cuando ya tiene una key o un perfil guardado. Un perfil guardado no apunta
 \`sheepit login\`: sin \`--host\` (o la variable o el config de arriba) va a Sheepit Cloud,
-así que logueate con \`sheepit login --host <tu instalación>\`. Los eventos de uso van a tu
+así que logueate con \`sheepit login --host <tu instalación> --device --no-input\`. Los eventos de uso van a tu
 instalación. Un servidor MCP sin key ni perfil todavía no puede conocer tu instalación, y
 un IDE suele arrancarlo fuera del proyecto: definí \`SHEEPIT_API_URL\` o
 \`SHEEPIT_TELEMETRY=0\` en el entorno del host MCP.

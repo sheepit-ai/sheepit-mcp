@@ -14,6 +14,9 @@
  *   experiment_create → POST  /v1/experiments        (secret key + editor role)
  *   experiment_update → PATCH /v1/experiments/:id     (secret key + editor; draft-only)
  *                       POST  /v1/experiments/:id/traffic (a lone traffic_pct on a running/paused experiment; increase-only)
+ *   experiment_power / start / pause / resume → experiment-lifecycle.ts
+ *   experiment_end_preview / experiment_end → experiment-end.ts
+ *   experiment_guardrails_get / set, guardrail_policy_get, guardrail_exception_list → experiment-guardrails.ts
  *
  * Auth/scope: the `/v1/experiments` plugin registers `requireSecretKey` for
  * the whole surface — every experiment tool needs a secret (`lp_sec_*`) key
@@ -49,11 +52,19 @@ import { type Tool, defineTool } from "./define.js";
 import { EXPERIMENT_TARGETING_FIELDS } from "../vendor/experiment-schemas.js";
 import { buildExperimentResultsTool } from "./experiment-results.js";
 import { buildExperimentFlagTools } from "./experiment-flags.js";
+import { buildExperimentLifecycleTools, planRefusal } from "./experiment-lifecycle.js";
+import { buildExperimentEndTools } from "./experiment-end.js";
+import { buildExperimentGuardrailTools } from "./experiment-guardrails.js";
 
 const TARGETING_FIELD_LIST = EXPERIMENT_TARGETING_FIELDS.join(", ");
 const BUCKETING_UNITS = "`user` = per-user bucketing, `device` = per-device bucketing";
 const BUCKETING_NOTE = `bucketing_unit: ${BUCKETING_UNITS} (default \`user\`; only changeable while the experiment is a draft). `;
 const BUCKETING_UPDATE_NOTE = `bucketing_unit: ${BUCKETING_UNITS} (omit to keep the current unit; only changeable while the experiment is a draft). `;
+const PLAN_NOTE =
+  "Plan fields (all optional): analysis_method sequential (always-valid, readable at any look) | fixed_horizon (valid only at target_end_date); " +
+  "target_end_date (ISO-8601 with offset), target_n_per_arm (integer >= 1), min_runtime_days (0-365), target_mde_relative (> 0, max 100), target_power (between 0 and 1, exclusive). " +
+  "A fixed_horizon experiment needs target_end_date and target_n_per_arm before it can start (422 fixed_horizon_requires_plan). " +
+  "A percentile primary metric (p50/p75/p95/p99) with analysis_method sequential is refused with 422 percentile_primary_requires_fixed_horizon. ";
 const TARGETING_CAVEATS =
   "Caveats: the subject's value comes from what the SDK reports, so this is audience selection, not access control. " +
   "An unknown or missing value never matches. Targeting on app_version / os_version currently matches NO device because no SDK reports them: use platform / country; " +
@@ -68,6 +79,7 @@ const TARGETING_CAVEATS =
 const EXPERIMENT_FIELDS = [
   "id",
   "bucketing_unit",
+  "analysis_method",
   "status",
   "key",
   "name",
@@ -259,7 +271,7 @@ export function buildExperimentTools({ api, environments }: ExperimentsToolDeps)
       name: "experiment_create",
       title: "Create an experiment (draft)",
       description:
-        "Create a new experiment in `draft` status — it does NOT collect data until started (via the dashboard or the start endpoint). " +
+        "Create a new experiment in `draft` status — it does NOT collect data until started (experiment_start, or the dashboard). " +
         "key is immutable lowercase snake_case (2–128 chars). name the environment with `environment` (a slug such as 'stg', from `environment_list`) or `environment_id` (a UUID in this project); one is required unless a global default was saved with `environment_use`. " +
         "variants: 2–10 entries; EXACTLY ONE must have is_control=true, and the integer weights MUST sum to 100. " +
         "metrics: 1–20 entries; AT LEAST ONE must have is_primary=true. metric_type is conversion|count|sum|average|p50|p75|p95|p99|share_above. " +
@@ -272,6 +284,8 @@ export function buildExperimentTools({ api, environments }: ExperimentsToolDeps)
         "share_above REQUIRES threshold (a number) as well as aggregation_field; a numeric threshold is refused on any other metric_type before the request is sent. " +
         "Whether a percentile metric gets a significance test is shown by its `inference` value per metric in experiment_results. " +
         "traffic_pct (1–100, default 10) is the fraction of users enrolled. " +
+        PLAN_NOTE +
+        "An omitted analysis_method is written sequential, so a percentile primary needs analysis_method fixed_horizon. " +
         BUCKETING_NOTE +
         `targeting_conditions (optional, ANDed, max 20; omit = everyone) limits WHO is eligible, each {field, op, values}: field is one of ${TARGETING_FIELD_LIST}, or attributes.<key> (nothing else is accepted; user_group is not supported). ` +
         TARGETING_CAVEATS +
@@ -284,10 +298,17 @@ export function buildExperimentTools({ api, environments }: ExperimentsToolDeps)
         const selection = await environments.select({ environment, environment_id }, "required");
         if (!selection.ok) return selection.result;
         const { scope } = selection;
-        const res = await api.post<ExperimentEnvelope>("/v1/experiments", {
-          ...rest,
-          environment_id: scope.kind === "one" ? scope.send : undefined,
-        });
+        let res: ExperimentEnvelope;
+        try {
+          res = await api.post<ExperimentEnvelope>("/v1/experiments", {
+            ...rest,
+            environment_id: scope.kind === "one" ? scope.send : undefined,
+          });
+        } catch (err) {
+          const refusal = planRefusal(err, "Not created");
+          if (refusal) return refusal;
+          throw err;
+        }
         const nameText = showUntrusted(res.data.name);
         const keyText = showUntrusted(res.data.key);
         const targetingNote = targetingEchoNote(rest.targeting_conditions, res.data);
@@ -297,7 +318,7 @@ export function buildExperimentTools({ api, environments }: ExperimentsToolDeps)
           content: [
             {
               type: "text",
-              text: `✓ Created draft experiment ${nameText} (${keyText}) with ${variantCount(res.data.variants)} variants in ${describeScope(scope)}. Start it (dashboard or start endpoint) to begin collecting data. id ${showUntrusted(res.data.id, 64)}${targetingNote}${bucketingNote}`,
+              text: `✓ Created draft experiment ${nameText} (${keyText}) with ${variantCount(res.data.variants)} variants in ${describeScope(scope)}${res.data.analysis_method === undefined ? "" : `, analysis_method ${showUntrusted(res.data.analysis_method, 40)}`}. It collects no data until started (experiment_start). id ${showUntrusted(res.data.id, 64)}${targetingNote}${bucketingNote}`,
             },
           ],
           structuredContent: {
@@ -314,10 +335,12 @@ export function buildExperimentTools({ api, environments }: ExperimentsToolDeps)
       name: "experiment_update",
       title: "Update an experiment (draft only; raise traffic alone on a running or paused one)",
       description:
-        "Patch a draft experiment's name, description, hypothesis, traffic_pct, bucketing_unit, or targeting_conditions " +
+        "Patch a draft experiment's name, description, hypothesis, traffic_pct, bucketing_unit, plan fields, or targeting_conditions " +
         `(replaces the whole list; [] = everyone; fields ${EXPERIMENT_TARGETING_FIELDS.join("|")} or attributes.<key> only). ${TARGETING_CAVEATS} ` +
         "Omit a field to PRESERVE its current value. " +
         BUCKETING_UPDATE_NOTE +
+        PLAN_NOTE +
+        "After start, analysis_method cannot change from sequential to fixed_horizon (409 analysis_method_locked). " +
         "ALLOWED only while status is `draft` — a running/paused/completed/archived experiment returns 409 EXPERIMENT_NOT_DRAFT " +
         "(its variants + metrics are frozen once it has collected data). " +
         "key, environment_id, variants, and metrics are NOT editable here. " +
@@ -335,7 +358,14 @@ export function buildExperimentTools({ api, environments }: ExperimentsToolDeps)
       }),
       async handler(input) {
         const { id, ...body } = input;
-        const res = await patchOrRampTraffic(api, id, body);
+        let res: ExperimentEnvelope;
+        try {
+          res = await patchOrRampTraffic(api, id, body);
+        } catch (err) {
+          const refusal = planRefusal(err, "Not updated");
+          if (refusal) return refusal;
+          throw err;
+        }
         const nameText = showUntrusted(res.data.name);
         const keyText = showUntrusted(res.data.key);
         const targetingNote = targetingEchoNote(body.targeting_conditions, res.data);
@@ -358,6 +388,9 @@ export function buildExperimentTools({ api, environments }: ExperimentsToolDeps)
     }),
 
     buildExperimentResultsTool(api),
+    ...buildExperimentLifecycleTools(api),
+    ...buildExperimentEndTools(api),
+    ...buildExperimentGuardrailTools(api),
     ...buildExperimentFlagTools(api),
   ];
 }

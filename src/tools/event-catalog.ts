@@ -75,9 +75,9 @@ export function buildEventCatalogTools({ api }: EventCatalogToolDeps): Tool[] {
   return [
     defineTool({
       name: "event_catalog_canonical",
-      title: "GoaTech canonical event catalog",
+      title: "Sheepit canonical event catalog",
       description: [
-        "Returns the events GoaTech understands out of the box (so they",
+        "Returns the events Sheepit understands out of the box (so they",
         "appear in pre-built dashboards / templates without manual rework)",
         "merged with the project's own registered custom events.",
         "",

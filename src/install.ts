@@ -449,7 +449,7 @@ function maybePrintLoginBanner(): void {
   stdout.write(
     `${yellow}⚠ No Sheepit credentials found.${reset}\n` +
       `  Expected one of:\n` +
-      `    • ${credentialsPath}  (run \`sheepit login --source mcp\`)\n` +
+      `    • ${credentialsPath}  (run \`sheepit login --device --no-input --source mcp\`)\n` +
       `    • SHEEPIT_API_KEY env var (with SHEEPIT_API_URL — both are required)\n` +
       "  The MCP server will refuse to start until one is set.\n",
   );
@@ -490,7 +490,7 @@ export function runInstall(rawArgs: string[]): void {
         "stack-tailored integration snippet (Next.js / React / Node server)",
         "so you have copy-paste-ready code for the SDK.",
         "",
-        "Run `sheepit login --source mcp` first so the server has credentials when it boots.",
+        "Run `sheepit login --device --no-input --source mcp` first so the server has credentials when it boots.",
         "",
       ].join("\n"),
     );

@@ -1,4 +1,3 @@
-<!-- Logo: drop a centered wordmark/logo image here once the public mirror has an assets/ dir. -->
 <div align="center">
 
 # @sheepit-ai/mcp
@@ -16,15 +15,11 @@ your AI coding assistant direct control of your Sheepit project — campaign
 measurement, flags, experiments, dashboards, releases, and insights queries — without
 leaving the editor.
 
+**Agents:** after `npx @sheepit-ai/cli login --source mcp`, run `npx @sheepit-ai/mcp install --yes`. [Quickstart](https://www.sheepit.ai/docs/concepts/agent-flags-quickstart.md), [DIY checklist](https://www.sheepit.ai/docs/concepts/diy-feature-flags.md).
+
 ## Why it exists
 
-Sheepit holds your flags, experiments, campaign measurement, and product
-analytics (it measures campaigns you send from your own tools; it never sends). Acting on any of it normally means switching to the dashboard,
-clicking through forms, and copying values back to your code. This server
-removes that round-trip: the assistant already in your IDE reads and writes
-Sheepit for you. One `sheepit login` authenticates both the CLI and this MCP
-server, so there is no second key to manage and every action the assistant
-takes is auditable.
+Acting on flags, experiments, campaign measurement or analytics normally means leaving the IDE for the dashboard. This server lets the assistant already in your IDE read and write Sheepit (it measures campaigns you send from your own tools; it never sends). One `sheepit login` authenticates the CLI and this server: no second key, and every action is auditable.
 
 ## Example
 
@@ -146,20 +141,20 @@ Tools across 12 surfaces. The live count is generated from the source at build
 time (`TOOL_COUNT` in `src/generated/build-meta.ts`) and shown by `sheepit_help`; it is
 not hand-typed here. The per-surface Count column below is hand-maintained.
 
-| Surface       | Count | Tools                                                                                                                                                                                                                           |
-| ------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Discovery     | 2     | `sheepit_help`, `sheepit_quickstart`                                                                                                                                                                                            |
-| Projects/envs | 3     | `project_create`: new project, publishable keys returned once (hosted); `environment_list` — environments, the default and the resolved one; `environment_use` — set or clear the default                                       |
-| Event catalog | 1     | `event_catalog_canonical`                                                                                                                                                                                                       |
-| Groups        | 4     | `group_list`, `group_create`, `group_add_member`, `group_remove_member`                                                                                                                                                         |
-| Campaigns     | 6     | `campaign_list` / `get` / `create` / `update` / `archive` / `results`                                                                                                                                                           |
-| Dashboards    | 12    | `dashboard_list` / `get` / `create` / `update` / `delete` / `template_list` / `template_get` / `materialize`, `widget_create` / `update` / `delete`, `insights_query`                                                           |
-| Experiments   | 9     | `experiment_list`, `experiment_get`, `experiment_create`, `experiment_update`, `experiment_results` (read-only readout), `experiment_flag_list` / `bind` / `update` / `unbind` (variant values per flag; unbind is destructive) |
-| Flags         | 6     | `flag_list`, `flag_get`, `flag_create`, `flag_update`, `flag_kill` / `flag_revive` (kill switch per environment or `"all"`; admin role)                                                                                         |
-| User served   | 1     | `user_flags_explain` — what an app user's devices are served per flag, and why (read-only; needs a secret key, a dev key gets 403)                                                                                              |
-| Rules         | 3     | `rule_list`, `rule_create`, `rule_update` — one Rule sets many flags for the users it matches                                                                                                                                   |
-| Releases      | 3     | `release_list`, `release_health`, `release_regressions`                                                                                                                                                                         |
-| Feedback      | 3     | `feedback_submit`, `feedback_list`, `feedback_get` (list/get: project admins, or a dashboard-minted secret key)                                                                                                                 |
+| Surface       | Count | Tools                                                                                                                                                                                     |
+| ------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Discovery     | 2     | `sheepit_help`, `sheepit_quickstart`                                                                                                                                                      |
+| Projects/envs | 3     | `project_create`: new project, publishable keys returned once (hosted); `environment_list` — environments, the default and the resolved one; `environment_use` — set or clear the default |
+| Event catalog | 1     | `event_catalog_canonical`                                                                                                                                                                 |
+| Groups        | 4     | `group_list`, `group_create`, `group_add_member`, `group_remove_member`                                                                                                                   |
+| Campaigns     | 6     | `campaign_list` / `get` / `create` / `update` / `archive` / `results`                                                                                                                     |
+| Dashboards    | 12    | `dashboard_list` / `get` / `create` / `update` / `delete` / `template_list` / `template_get` / `materialize`, `widget_create` / `update` / `delete`, `insights_query`                     |
+| Experiments   | 13    | `experiment_list` / `get` / `create` / `update` / `power` / `start` / `pause` / `resume` / `results`; `experiment_flag_list` / `bind` / `update` / `unbind` (unbind is destructive)       |
+| Flags         | 6     | `flag_list`, `flag_get`, `flag_create`, `flag_update`, `flag_kill` / `flag_revive` (kill switch per environment or `"all"`; admin role)                                                   |
+| User served   | 1     | `user_flags_explain` — what an app user's devices are served per flag, and why (read-only; needs a secret key, a dev key gets 403)                                                        |
+| Rules         | 3     | `rule_list`, `rule_create`, `rule_update` — one Rule sets many flags for the users it matches                                                                                             |
+| Releases      | 3     | `release_list`, `release_health`, `release_regressions`                                                                                                                                   |
+| Feedback      | 3     | `feedback_submit`, `feedback_list`, `feedback_get` (list/get: project admins, or a dashboard-minted secret key)                                                                           |
 
 Start with `sheepit_help` for a guided overview, or `sheepit_quickstart` with
 one of `measure_a_campaign`, `create_dashboard`, `analyze_signups`,
@@ -264,7 +259,7 @@ Versioning for the current line, and note that the `1.x` line is retired and dep
 humans: <https://www.sheepit.ai/llms.txt> indexes them, and each SDK has a markdown
 page such as <https://www.sheepit.ai/docs/sdks/swift.md>.
 
-- SheepitKit `0.15.0`: pin it with `exact:` in Swift Package Manager.
+- SheepitKit `0.16.0`: pin it with `exact:` in Swift Package Manager.
 - Sheepit.Sdk `0.3.0` (NuGet): server-side flag evaluation and analytics events
   (`Track`, `Identify`). See <https://www.sheepit.ai/docs/sdks/dotnet.md>.
 
@@ -354,9 +349,9 @@ Two things that follow, and neither produces an error message:
 
 - **A `^1.x` range can never resolve to `0.5.0`.** npm ranges do not cross a
   major boundary downward, so if you are pinned to `1.x` you are frozen — no
-  updates, no warning. Re-pin to `^0.13.0`.
-- **On `0.x`, every minor may break you.** `^0.13.0` is already locked to `0.13.x`,
-  so a caret is safe; `0.14.0` is where the next breaking change is allowed to land.
+  updates, no warning. Re-pin to `^0.14.0`.
+- **On `0.x`, every minor may break you.** `^0.14.0` is already locked to `0.14.x`,
+  so a caret is safe; `0.15.0` is where the next breaking change is allowed to land.
   Breaking changes are called out in this README and the release notes — read
   them before upgrading a minor.
 

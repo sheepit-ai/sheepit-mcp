@@ -15,6 +15,7 @@
 
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
+import { withAnnotations } from "./tool-annotations.js";
 import { defineTool, type Tool } from "./define.js";
 import { DISCOVERY_TOOL_NAMES } from "../lib/lazy-tools.js";
 
@@ -149,5 +150,5 @@ export function buildDiscoveryTools({ registry }: { registry: Tool[] }): Tool[] 
     },
   });
 
-  return [searchTools, loadTool];
+  return withAnnotations([searchTools, loadTool]);
 }

@@ -3,7 +3,7 @@
  * `sheepit_help` and the stack snippets hand to agents. `sdk-versions.guard.test.ts`
  * holds the two versions equal to the web docs constants (apps/web/src/components/docs/).
  */
-export const SWIFT_SDK_VERSION = "0.15.0";
+export const SWIFT_SDK_VERSION = "0.16.0";
 export const DOTNET_SDK_VERSION = "0.3.0";
 
 export const DOCS_SITE_URL = "https://www.sheepit.ai";
