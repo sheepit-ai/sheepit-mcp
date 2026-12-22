@@ -1,5 +1,6 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "Sheepit MCP",
-  "description": "Sheepit MCP server: campaign measurement, flags, experiments and dashboards from your IDE."
+  "description": "Sheepit MCP server: campaign measurement, flags, experiments and dashboards from your IDE.",
+  "folders": ["docs"]
 }

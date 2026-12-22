@@ -53,6 +53,8 @@
     "build": "tsup && chmod +x dist/index.js",
     "predev": "tsx scripts/gen-build-meta.ts && node scripts/gen-telemetry-target.mjs",
     "dev": "tsx src/index.ts",
+    "predocs:gen": "tsx scripts/gen-build-meta.ts",
+    "docs:gen": "tsx scripts/gen-docs.ts",
     "pretest": "tsx scripts/gen-build-meta.ts && node scripts/gen-telemetry-target.mjs",
     "test": "vitest run",
     "prepublishOnly": "pnpm build",
